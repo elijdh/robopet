@@ -2,12 +2,12 @@
 Face recognition node for RoboPet (F1Tenth).
 
 Finds faces in the RealSense colour image (YuNet), turns each one into a
-128-number fingerprint (SFace) and names it with an SVM trained on our
-recorded faces (embeddings.npz from tools/face_training/extract_embeddings.py).
+128-number embedding (SFace) and names it with an SVM trained on our
+recorded faces (data/embeddings.npz).
 
-The SVM is trained here at startup from embeddings.npz instead of loading
+The SVM is trained at startup from embeddings.npz instead of loading
 face_classifier.joblib, so it works even if the car's scikit-learn version
-differs from the laptop's. Training takes about a second.
+differs from the laptop's.
 
 Topics:
     Subscribes: /camera/camera/color/image_raw (sensor_msgs/Image)
@@ -19,41 +19,40 @@ Parameters:
     face_dir: folder holding models/ and data/embeddings.npz (default ~/robopet_face)
     min_conf: below this SVM probability the face is called "unknown" (default 0.7)
     every_n: process every Nth frame to save CPU (default 3)
-
-Usage:
-    ros2 run robopet_face face_node
-    ros2 run robopet_face face_node --ros-args -p face_dir:=/home/user/robopet_face
 """
 
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 import cv2
-import numpy as np
 import rclpy
+
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
+import numpy as np
+
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from cv_bridge import CvBridge
 from sklearn.svm import SVC
 
-# YuNet settings: score threshold and non-maximum suppression threshold
+# YuNet minimum face score (0-1)
 DETECT_SCORE = 0.9
-DETECT_NMS = 0.3
 
+# YuNet non-maximum suppression threshold, merges overlapping boxes
+DETECT_NMS = 0.3
 
 class FaceNode(Node):
     """
-    Detect and name faces in the colour camera feed.
+    Detect and name faces in the RealSense colour image.
 
     Attributes:
         bridge: CvBridge for Image -> numpy conversion.
-        detector: YuNet face detector (where is a face?).
-        recognizer: SFace model (face -> 128-number fingerprint).
-        clf: SVM that maps a fingerprint to a person's name.
+        detector: YuNet face detector.
+        recognizer: SFace model (face -> 128-number embedding).
+        clf: SVM that maps an embedding to a person's name.
         frame_count: Number of colour frames received.
-        last_name: Last published name, to log only when it changes.
+        last_name: Last published name.
     """
     def __init__(self) -> None:
         super().__init__('face_node')
@@ -76,16 +75,28 @@ class FaceNode(Node):
         self.recognizer = cv2.FaceRecognizerSF.create(
             os.path.join(face_dir, 'models', 'face_recognition_sface_2021dec.onnx'), '')
 
-        # Train the classifier from the saved fingerprints (same as train_classifier.py)
+        # Train the classifier from the saved embeddings (same as train_classifier.py)
         data = np.load(os.path.join(face_dir, 'data', 'embeddings.npz'))
         feats = data['feats'] / np.linalg.norm(data['feats'], axis=1, keepdims=True)
         self.clf = SVC(kernel='linear', probability=True)
         self.clf.fit(feats, data['people'])
 
-        self.name_publisher = self.create_publisher(String, '/face/name', 10)
-        self.image_publisher = self.create_publisher(Image, '/face/annotated', 10)
+        # Publisher for the name of the most confident face
+        self.name_publisher = self.create_publisher(
+            String,
+            '/face/name',
+            10
+        )
 
-        # Same topic and QoS as lap_counter_node
+        # Publisher for the colour image with boxes and names drawn on
+        self.image_publisher = self.create_publisher(
+            Image,
+            '/face/annotated',
+            10
+        )
+
+        # Subscription for the RGB feed. Sensor QoS matches either a reliable
+        # or a best-effort camera driver.
         self.image_subscription = self.create_subscription(
             Image,
             '/camera/camera/color/image_raw',
@@ -119,10 +130,14 @@ class FaceNode(Node):
         _, faces = self.detector.detect(frame)
 
         best_name, best_conf = 'none', 0.0
+        results = []
         if faces is not None:
             for f in faces:
                 name, conf = self.classify(frame, f)
                 self.draw(frame, f, name, conf)
+
+                # conf = SVM probability, det = YuNet face score
+                results.append(f"{name} (conf {conf:.2f}, det {f[14]:.2f})")
                 if conf > best_conf:
                     best_name, best_conf = name, conf
 
@@ -132,22 +147,25 @@ class FaceNode(Node):
         out.header = msg.header
         self.image_publisher.publish(out)
 
-        if best_name != self.last_name:
-            self.get_logger().info(f"face: {best_name} ({best_conf:.2f})")
-            self.last_name = best_name
+        # Log every face each frame; log "none" only once when faces disappear
+        if results:
+            self.get_logger().info("faces: " + ", ".join(results))
+        elif self.last_name != 'none':
+            self.get_logger().info("faces: none")
+        self.last_name = best_name
 
-    def classify(self, frame: np.ndarray, face: np.ndarray):
+    def classify(self, frame: np.ndarray, face: np.ndarray) -> Tuple[str, float]:
         """
         Name one detected face.
 
         Args:
-            frame: BGR image.
+            frame: Colour frame (uint8, BGR).
             face: One YuNet row (box, 5 landmarks, score).
 
         Returns:
             (name, confidence); name is "unknown" when confidence < min_conf.
         """
-        # Same steps as training: align, fingerprint, scale to length 1
+        # Same steps as training: align, embed, scale to length 1
         aligned = self.recognizer.alignCrop(frame, face)
         feat = self.recognizer.feature(aligned).flatten()
         feat = feat / np.linalg.norm(feat)
@@ -162,10 +180,10 @@ class FaceNode(Node):
         Draw a box and label on the frame (green = known, red = unknown).
 
         Args:
-            frame: BGR image, drawn on in place.
+            frame: Colour frame, drawn on in place.
             face: One YuNet row.
             name: Predicted name.
-            conf: Classifier probability.
+            conf: SVM probability.
         """
         x, y, bw, bh = face[0:4].astype(int)
         colour = (0, 0, 255) if name == 'unknown' else (0, 255, 0)

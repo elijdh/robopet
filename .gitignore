@@ -1,0 +1,13 @@
+# colcon
+build/
+install/
+log/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Training videos (shared separately)
+*.mp4
+*.mov

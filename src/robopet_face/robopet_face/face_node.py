@@ -14,6 +14,9 @@ Topics:
     Publishes:  /face/name (std_msgs/String): name of the most confident face,
                     "unknown", or "none" when no face is seen
                 /face/annotated (sensor_msgs/Image): colour image with boxes and names
+                /face/detections (std_msgs/String): JSON with the frame stamp and, per face,
+                    name, name_conf (SVM probability it is that person), face_conf
+                    (YuNet score that it is a face) and box [x, y, w, h] in image pixels
 
 Parameters:
     face_dir: folder holding models/ and data/embeddings.npz (default ~/robopet_face)
@@ -21,6 +24,7 @@ Parameters:
     every_n: process every Nth frame to save CPU (default 3)
 """
 
+import json
 import os
 from typing import List, Optional, Tuple
 
@@ -95,6 +99,13 @@ class FaceNode(Node):
             10
         )
 
+        # Publisher for every face's name, scores and box, used to match faces to bodies
+        self.detections_publisher = self.create_publisher(
+            String,
+            '/face/detections',
+            10
+        )
+
         # Subscription for the RGB feed. Sensor QoS matches either a reliable
         # or a best-effort camera driver.
         self.image_subscription = self.create_subscription(
@@ -131,17 +142,19 @@ class FaceNode(Node):
 
         best_name, best_conf = 'none', 0.0
         results = []
+        detections = []
         if faces is not None:
             for f in faces:
                 name, conf = self.classify(frame, f)
                 self.draw(frame, f, name, conf)
+                detections.append((f, name, conf))
 
-                # conf = SVM probability, det = YuNet face score
-                results.append(f"{name} (conf {conf:.2f}, det {f[14]:.2f})")
+                results.append(f"{name} (name_conf {conf:.2f}, face_conf {f[14]:.2f})")
                 if conf > best_conf:
                     best_name, best_conf = name, conf
 
         self.name_publisher.publish(String(data=best_name))
+        self.publish_detections(msg, detections)
 
         out = self.bridge.cv2_to_imgmsg(frame, encoding='bgr8')
         out.header = msg.header
@@ -153,6 +166,30 @@ class FaceNode(Node):
         elif self.last_name != 'none':
             self.get_logger().info("faces: none")
         self.last_name = best_name
+
+    def publish_detections(self, msg: Image,
+                           detections: List[Tuple[np.ndarray, str, float]]) -> None:
+        """
+        Publish every face in the frame as JSON. An empty list means no faces.
+
+        Args:
+            msg: Colour image the faces came from (its stamp is copied).
+            detections: (YuNet row, name, confidence) for each face.
+        """
+        faces = []
+        for f, name, conf in detections:
+            faces.append({
+                'name': name,
+                'name_conf': round(conf, 3),
+                'face_conf': round(float(f[14]), 3),
+                'box': [int(v) for v in f[0:4]],
+            })
+
+        data = {
+            'stamp': {'sec': msg.header.stamp.sec, 'nanosec': msg.header.stamp.nanosec},
+            'faces': faces,
+        }
+        self.detections_publisher.publish(String(data=json.dumps(data)))
 
     def classify(self, frame: np.ndarray, face: np.ndarray) -> Tuple[str, float]:
         """

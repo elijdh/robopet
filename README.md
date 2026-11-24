@@ -34,3 +34,19 @@ ros2 run robopet_face face_node --ros-args -p face_dir:=$(pwd)
 | `/camera/camera/color/image_raw` | sensor_msgs/Image | in |
 | `/face/name` | std_msgs/String | out |
 | `/face/annotated` | sensor_msgs/Image | out |
+| `/face/detections` | std_msgs/String (JSON) | out |
+
+`/face/detections` example:
+
+```
+{"stamp": {"sec": 1764000000, "nanosec": 123000000},
+ "faces": [{"name": "elijah", "name_conf": 0.93, "face_conf": 0.97, "box": [412, 180, 96, 120]}]}
+```
+
+- `name_conf`: SVM probability that the face is `name` (0-1). It only compares
+  against people we trained on, so a stranger can still score fairly high; below
+  `min_conf` the name is `"unknown"`.
+- `face_conf`: YuNet score that the box is a face at all (0-1). Low values usually
+  mean a small, distant, side-on or blurry face.
+- `box`: `[x, y, w, h]`, top-left corner plus width and height, in pixels of
+  `/camera/camera/color/image_raw`.

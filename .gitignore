@@ -11,3 +11,9 @@ __pycache__/
 # Training videos (shared separately)
 *.mp4
 *.mov
+
+# Training videos and local notes (face data, not shared)
+data/videos/
+NOTES.md
+robopet_plan.md
+robopet_thursday_plan.md

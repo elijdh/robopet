@@ -3,7 +3,7 @@ import cv2
 
 FACE_DIR = os.path.expanduser("~/robopet_face")
 
-MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2023mar.onnx")
+MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2022mar.onnx")
 SFACE = os.path.join(FACE_DIR, "models/face_recognition_sface_2021dec.onnx")
 
 cam = cv2.VideoCapture(0)

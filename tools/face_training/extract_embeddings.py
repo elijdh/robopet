@@ -6,7 +6,7 @@ import numpy as np
 FACE_DIR = os.path.expanduser("~/robopet_face")
 
 VIDEO_DIR = os.path.join(FACE_DIR, "data/videos")
-MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2023mar.onnx")
+MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2022mar.onnx")
 SFACE = os.path.join(FACE_DIR, "models/face_recognition_sface_2021dec.onnx")
 EVERY = 5
 MAX_WIDTH = 1280

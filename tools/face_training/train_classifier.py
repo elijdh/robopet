@@ -1,15 +1,47 @@
 import os
 import numpy as np
-import joblib
 from sklearn.neighbors import KNeighborsClassifier
-from sklearn.svm import SVC
 from sklearn.model_selection import train_test_split
 from sklearn.metrics import accuracy_score, confusion_matrix
 
 FACE_DIR = os.path.expanduser("~/robopet_face")
 
 DATA = os.path.join(FACE_DIR, "data/embeddings.npz")
-OUT = os.path.join(FACE_DIR, "models/face_classifier.joblib")
+OUT = os.path.join(FACE_DIR, "models/face_classifier.npz")
+
+# Softmax training settings
+EPOCHS = 300
+LR = 0.5
+L2 = 1e-3
+
+
+def softmax(z):
+    z = z - z.max(axis=1, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=1, keepdims=True)
+
+
+def train_softmax(X, y_idx, n_classes, seed=0):
+    """Multinomial logistic regression trained by full-batch gradient descent."""
+    rng = np.random.default_rng(seed)
+    W = rng.normal(0, 0.01, (n_classes, X.shape[1]))
+    b = np.zeros(n_classes)
+    Y = np.eye(n_classes)[y_idx]
+    losses = []
+    for _ in range(EPOCHS):
+        P = softmax(X @ W.T + b)
+        loss = -np.mean(np.log(P[np.arange(len(y_idx)), y_idx] + 1e-12)) + 0.5 * L2 * np.sum(W * W)
+        losses.append(loss)
+        G = (P - Y) / len(y_idx)
+        W -= LR * (G.T @ X + L2 * W)
+        b -= LR * G.sum(axis=0)
+    return W, b, np.array(losses)
+
+
+def centroids_of(X, y, names):
+    C = np.array([X[y == n].mean(axis=0) for n in names])
+    return C / np.linalg.norm(C, axis=1, keepdims=True)
+
 
 d = np.load(DATA)
 X = d["feats"]
@@ -23,7 +55,7 @@ for n, c in zip(names, counts):
     print(f"{n}: {c} faces")
 
 if len(names) < 2:
-    print("Need at least 2 people (or an 'unknown' class) to train. Add more videos.")
+    print("Need at least 2 people to train. Add more videos.")
     raise SystemExit
 
 # Test on the last session if every person also appears in another session,
@@ -43,23 +75,23 @@ else:
 
 print(f"train: {len(y_train)}  test: {len(y_test)}")
 
-models = {
-    "knn": KNeighborsClassifier(n_neighbors=5),
-    "svm": SVC(kernel="linear", probability=True),
-}
+to_idx = {n: i for i, n in enumerate(names)}
+yi_train = np.array([to_idx[n] for n in y_train])
 
-best_name, best_acc = None, -1
-for name, model in models.items():
-    model.fit(X_train, y_train)
-    pred = model.predict(X_test)
-    acc = accuracy_score(y_test, pred)
-    print(f"\n{name} accuracy: {acc:.3f}")
+W, b, losses = train_softmax(X_train, yi_train, len(names))
+print(f"\nsoftmax loss: start {losses[0]:.3f}, end {losses[-1]:.3f}")
+
+preds = {
+    "softmax (ours)": names[(X_test @ W.T + b).argmax(axis=1)],
+    "nearest centroid": names[(X_test @ centroids_of(X_train, y_train, names).T).argmax(axis=1)],
+    "knn (k=5)": KNeighborsClassifier(n_neighbors=5).fit(X_train, y_train).predict(X_test),
+}
+for name, pred in preds.items():
+    print(f"\n{name} accuracy: {accuracy_score(y_test, pred):.3f}")
     print("labels:", list(names))
     print(confusion_matrix(y_test, pred, labels=names))
-    if acc > best_acc:
-        best_name, best_acc = name, acc
 
-best = models[best_name]
-best.fit(X, y)
-joblib.dump(best, OUT)
-print(f"\nsaved {best_name} (test acc {best_acc:.3f}) to {OUT}")
+# Final model on all data
+W, b, losses = train_softmax(X, np.array([to_idx[n] for n in y]), len(names))
+np.savez(OUT, W=W, b=b, names=names, centroids=centroids_of(X, y, names), losses=losses)
+print(f"\nsaved softmax weights to {OUT}")

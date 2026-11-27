@@ -8,9 +8,9 @@ Face recognition for RoboPet on the F1Tenth car (ROS 2).
 |---|---|
 | `src/robopet_face/robopet_face/face_node.py` | ROS 2 node: recognizes faces in the camera feed and publishes the name |
 | `src/robopet_face/` (other files) | ROS 2 package setup |
-| `models/face_detection_yunet_2022mar.onnx` | Pretrained face detector (YuNet, OpenCV Model Zoo; 2022mar works with OpenCV 4.5.4) |
-| `models/face_recognition_sface_2021dec.onnx` | Pretrained face recognizer (SFace, OpenCV Model Zoo) |
-| `models/face_classifier.npz` | Our trained softmax classifier (weights, names, average embeddings) |
+| `src/robopet_face/models/face_detection_yunet_2022mar.onnx` | Pretrained face detector (YuNet, OpenCV Model Zoo; 2022mar works with OpenCV 4.5.4) |
+| `src/robopet_face/models/face_recognition_sface_2021dec.onnx` | Pretrained face recognizer (SFace, OpenCV Model Zoo) |
+| `src/robopet_face/models/face_classifier.npz` | Our trained softmax classifier (weights, names, average embeddings) |
 | `data/embeddings.npz` | Face embeddings extracted from our training videos |
 | `tools/face_training/extract_embeddings.py` | Builds `embeddings.npz` from training videos |
 | `tools/face_training/train_classifier.py` | Trains and evaluates the classifier, saves `face_classifier.npz` |
@@ -25,7 +25,7 @@ source install/setup.bash
 ros2 run robopet_face face_node --ros-args -p face_dir:=$(pwd)
 ```
 
-`face_dir` is the folder containing `models/` and `data/` (default `~/robopet_face`).
+`face_dir` is the folder containing `models/` (default `~/robopet_face`; the launch files use `/home/jetson/f1tenth_ws/src/robopet_face`). The training scripts in `tools/face_training/` use this repo's `src/robopet_face/models/` and `data/`.
 
 ## Topics
 

@@ -1,17 +1,13 @@
 """
 Shared hand-landmark code for RoboPet hand signs.
 
-Used by BOTH the training side (scripts/extract_hagrid.py, scripts/train*.py)
-and the live side (scripts/live_demo.py, later the Jetson). The classifier
-only works if training data and live data go through the EXACT same steps.
-If you change normalize() or the CSV format, bump FEATURE_VERSION and tell
-each other: old models will then refuse to load instead of silently failing.
+The classifier only works if training data and live data go through the
+EXACT same steps. If you change normalize(), bump FEATURE_VERSION: old models
+will then refuse to load instead of silently failing.
 
 Landmark order (MediaPipe): 0 wrist, 1-4 thumb, 5-8 index, 9-12 middle,
 13-16 ring, 17-20 pinky (each finger: base -> tip).
 """
-import time
-
 import cv2
 import mediapipe as mp
 import numpy as np
@@ -19,11 +15,6 @@ import numpy as np
 FEATURE_VERSION = "v1-xy-pixels-wrist-maxdist"
 NUM_LANDMARKS = 21
 NUM_FEATURES = NUM_LANDMARKS * 2  # 42
-
-# ---- Dataset CSV format (shared by collect_data.py and extract_hagrid.py) ----
-FEATURE_COLS = [f"f{i}" for i in range(NUM_FEATURES)]
-RAW_COLS = [f"p{axis}{i}" for i in range(NUM_LANDMARKS) for axis in ("x", "y")]
-HEADER = ["label", "timestamp", "source"] + FEATURE_COLS + RAW_COLS
 
 
 class HandTracker:
@@ -75,48 +66,3 @@ def normalize(pts):
     if scale < 1e-6:
         return None
     return (pts / scale).flatten()
-
-
-def mirror_features(features):
-    """Left hand <-> right hand. Used for training augmentation so the
-    model works with either hand."""
-    f = np.asarray(features, dtype=np.float32).reshape(NUM_LANDMARKS, 2).copy()
-    # Flip x around the wrist while keeping y and the joint ordering intact.
-    f[:, 0] *= -1
-    return f.flatten()
-
-
-def make_row(label, pts, source):
-    """One CSV row in the shared dataset format, or None if unusable."""
-    features = normalize(pts)
-    if features is None:
-        return None
-    return ([label, f"{time.time():.3f}", source]
-            + [f"{v:.5f}" for v in features]
-            + [f"{v:.1f}" for v in np.asarray(pts).flatten()])
-
-
-# ---- Display helpers (not needed for training) ----
-CONNECTIONS = list(mp.solutions.hands.HAND_CONNECTIONS)
-
-
-def mirror_for_display(frame):
-    """Flip the image so the screen acts like a mirror.
-
-    Only for what you SEE. Always detect on the un-flipped frame so the data
-    matches the car camera, which is not mirrored.
-    """
-    return cv2.flip(frame, 1)
-
-
-def draw(frame, pts, mirrored=True):
-    """Draw pixel landmarks. mirrored=True if frame went through mirror_for_display()."""
-    w = frame.shape[1]
-    px = [(int(w - 1 - x) if mirrored else int(x), int(y)) for x, y in pts]
-    for a, b in CONNECTIONS:
-        cv2.line(frame, px[a], px[b], (255, 255, 255), 2)
-    for i, p in enumerate(px):
-        cv2.circle(frame, p, 5, (0, 200, 0), -1)
-        cv2.putText(frame, str(i), (p[0] + 6, p[1] - 6),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 255, 255), 1)
-

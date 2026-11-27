@@ -1,7 +1,7 @@
 """
 Frame -> stable hand-sign command.
 
-    pipeline = GesturePipeline()            # loads checkpoints/gesture_model.npz if present
+    pipeline = GesturePipeline(model_path)  # checkpoints/gesture_model.npz
     result = pipeline.process(frame_bgr)    # every camera frame
     result.command                          # e.g. "palm", or None = no command
 
@@ -10,35 +10,16 @@ Safety rules from the proposal (section 1, "Hand signs"):
   - the same gesture must hold for hold_frames frames in a row
   - losing the hand, or "no_gesture", means NO command (car stops / holds)
 """
-import os
 from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
 
+from robopet_gestures.classifier import GestureModel
 from robopet_gestures.hand_landmarks import HandTracker, normalize
 
-DEFAULT_MODEL_PATH = os.path.join("checkpoints", "gesture_model.npz")
 CONF_THRESHOLD = 0.8
 HOLD_FRAMES = 5
-
-
-class FingerCountPlaceholder:
-    """Stand-in until the trained model exists: counts extended fingers.
-    Same interface as classifier.GestureModel."""
-
-    classes = ["fist", "palm", "no_gesture"]
-    _FINGERS = [(8, 6), (12, 10), (16, 14), (20, 18)]  # (tip, middle joint)
-
-    def predict(self, features):
-        p = np.asarray(features).reshape(21, 2)  # wrist is already at (0, 0)
-        extended = sum(np.linalg.norm(p[tip]) > 1.1 * np.linalg.norm(p[mid])
-                       for tip, mid in self._FINGERS)
-        if extended == 0:
-            return "fist", 0.9
-        if extended == 4:
-            return "palm", 0.9
-        return "no_gesture", 0.6
 
 
 class CommandSmoother:
@@ -61,14 +42,6 @@ class CommandSmoother:
             self.candidate, self.count = label, 1
         # A held gesture keeps returning its label until confidence or pose changes.
         return label if self.count >= self.hold_frames else None
-
-
-def load_model(path=DEFAULT_MODEL_PATH):
-    """Trained model if it exists, otherwise the finger-count placeholder."""
-    if os.path.exists(path):
-        from robopet_gestures.classifier import GestureModel
-        return GestureModel(path), "trained model"
-    return FingerCountPlaceholder(), "placeholder"
 
 
 class HandCrop:
@@ -128,9 +101,9 @@ class GestureResult:
 
 
 class GesturePipeline:
-    def __init__(self, model_path=DEFAULT_MODEL_PATH,
+    def __init__(self, model_path,
                  conf_threshold=CONF_THRESHOLD, hold_frames=HOLD_FRAMES):
-        self.model, self.model_name = load_model(model_path)
+        self.model = GestureModel(model_path)
         self.tracker = HandTracker()
         self.smoother = CommandSmoother(conf_threshold, hold_frames)
 

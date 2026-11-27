@@ -13,11 +13,13 @@ import sys
 import cv2
 import numpy as np
 
-FACE_DIR = os.path.expanduser("~/robopet_face")
+# repo root; models are the ones the car uses
+FACE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MODELS = os.path.join(FACE_DIR, "src", "robopet_face", "models")
 
 DATA = os.path.join(FACE_DIR, "data/embeddings.npz")
-MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2022mar.onnx")
-SFACE = os.path.join(FACE_DIR, "models/face_recognition_sface_2021dec.onnx")
+MODEL = os.path.join(MODELS, "face_detection_yunet_2022mar.onnx")
+SFACE = os.path.join(MODELS, "face_recognition_sface_2021dec.onnx")
 TOPIC = "/camera/camera/color/image_raw"
 EVERY = 2
 

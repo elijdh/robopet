@@ -1,10 +1,12 @@
 import os
 import cv2
 
-FACE_DIR = os.path.expanduser("~/robopet_face")
+# repo root; models are the ones the car uses
+FACE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+MODELS = os.path.join(FACE_DIR, "src", "robopet_face", "models")
 
-MODEL = os.path.join(FACE_DIR, "models/face_detection_yunet_2022mar.onnx")
-SFACE = os.path.join(FACE_DIR, "models/face_recognition_sface_2021dec.onnx")
+MODEL = os.path.join(MODELS, "face_detection_yunet_2022mar.onnx")
+SFACE = os.path.join(MODELS, "face_recognition_sface_2021dec.onnx")
 
 cam = cv2.VideoCapture(0)
 ok, frame = cam.read()

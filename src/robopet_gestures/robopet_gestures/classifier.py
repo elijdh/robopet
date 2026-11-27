@@ -8,13 +8,7 @@ scikit-learn is 0.23 (2020); a training laptop has 1.x. Instead we save
 the raw weights and do the math ourselves: an MLP is a few matrix
 multiplications.
 
-Training side (has scikit-learn):
-    from robopet_gestures.classifier import export_mlp
-    export_mlp(clf, "checkpoints/gesture_model.npz")                 # MLPClassifier
-    export_mlp(clf, "checkpoints/gesture_model.npz", scaler=scaler)  # + StandardScaler
-    export_mlp(pipeline, "checkpoints/gesture_model.npz")            # Pipeline(scaler, mlp)
-
-Live side (numpy only):
+Usage:
     model = GestureModel("checkpoints/gesture_model.npz")
     label, confidence = model.predict(features)    # features from normalize()
 """
@@ -22,7 +16,7 @@ import json
 
 import numpy as np
 
-from robopet_gestures.hand_landmarks import FEATURE_VERSION, NUM_FEATURES
+from robopet_gestures.hand_landmarks import FEATURE_VERSION
 
 _ACTIVATIONS = {
     "relu": lambda x: np.maximum(x, 0),
@@ -30,35 +24,6 @@ _ACTIVATIONS = {
     "logistic": lambda x: 1 / (1 + np.exp(-x)),
     "identity": lambda x: x,
 }
-
-
-def export_mlp(clf, path, scaler=None):
-    """Save a fitted sklearn MLPClassifier (optionally with the StandardScaler
-    used before it) as plain arrays. Also accepts Pipeline(StandardScaler, MLP)."""
-    if hasattr(clf, "steps"):  # sklearn Pipeline
-        steps = [s for _, s in clf.steps]
-        clf = steps[-1]
-        scalers = [s for s in steps[:-1] if hasattr(s, "mean_")]
-        if len(steps) > 2 or (len(steps) == 2 and not scalers):
-            raise ValueError("Only Pipeline(StandardScaler, MLPClassifier) is supported")
-        scaler = scalers[0] if scalers else None
-    if clf.coefs_[0].shape[0] != NUM_FEATURES:
-        raise ValueError(f"Model expects {clf.coefs_[0].shape[0]} inputs, features have {NUM_FEATURES}")
-    arrays = {}
-    for i, (W, b) in enumerate(zip(clf.coefs_, clf.intercepts_)):
-        arrays[f"W{i}"], arrays[f"b{i}"] = W, b
-    if scaler is not None:
-        arrays["scaler_mean"] = scaler.mean_
-        arrays["scaler_scale"] = scaler.scale_
-    meta = {
-        "activation": clf.activation,
-        "out_activation": clf.out_activation_,
-        "classes": [str(c) for c in clf.classes_],
-        "n_layers": len(clf.coefs_),
-        "feature_version": FEATURE_VERSION,
-    }
-    np.savez(path, meta=np.array(json.dumps(meta)), **arrays)
-    print(f"Exported {meta['n_layers']}-layer MLP, classes {meta['classes']} -> {path}")
 
 
 class GestureModel:

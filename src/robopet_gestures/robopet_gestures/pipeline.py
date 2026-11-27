@@ -71,6 +71,54 @@ def load_model(path=DEFAULT_MODEL_PATH):
     return FingerCountPlaceholder(), "placeholder"
 
 
+class HandCrop:
+    """Square image region over a person's upper body, where their hands will be.
+
+    MediaPipe shrinks its whole input to about 192 px before looking for a palm, so a
+    hand 2-3 m away is only a few pixels in the full frame. Giving it this region
+    instead keeps the hand big enough to find.
+
+    Attributes:
+        region: (x0, y0, x1, y1) in frame pixels, or None for the full frame.
+    """
+
+    def __init__(self, width_scale=2.2, height_scale=0.7, centre=0.3, move=0.15, resize=0.25):
+        self.width_scale, self.height_scale, self.centre = width_scale, height_scale, centre
+        self.move, self.resize = move, resize
+        self.region = None
+
+    def update(self, box, frame_shape):
+        """Pick the region for this frame.
+
+        The region only changes when the person has moved or changed size noticeably;
+        a crop that shifts every frame breaks MediaPipe's tracking between frames.
+
+        Args:
+            box: [x, y, w, h] of the person in frame pixels, or None.
+            frame_shape: the frame's shape.
+
+        Returns:
+            (x0, y0, x1, y1), or None to use the full frame.
+        """
+        if box is None:
+            self.region = None
+            return None
+        H, W = frame_shape[:2]
+        x, y, w, h = box[:4]
+        side = min(max(w * self.width_scale, h * self.height_scale), W, H)
+        cx, cy = x + w / 2, y + h * self.centre
+        if self.region is not None:
+            x0, y0, x1, y1 = self.region
+            old_side = max(x1 - x0, y1 - y0)
+            shift = np.hypot(cx - (x0 + x1) / 2, cy - (y0 + y1) / 2)
+            if shift < self.move * old_side and abs(side / old_side - 1) < self.resize:
+                return self.region
+        x0 = int(np.clip(cx - side / 2, 0, W - side))
+        y0 = int(np.clip(cy - side / 2, 0, H - side))
+        self.region = (x0, y0, x0 + int(side), y0 + int(side))
+        return self.region
+
+
 @dataclass
 class GestureResult:
     landmarks: Optional[np.ndarray]  # (21, 2) pixels, or None if no hand
@@ -86,8 +134,16 @@ class GesturePipeline:
         self.tracker = HandTracker()
         self.smoother = CommandSmoother(conf_threshold, hold_frames)
 
-    def process(self, frame_bgr):
-        pts = self.tracker.landmarks(frame_bgr)
+    def process(self, frame_bgr, region=None):
+        """Run one frame, optionally only inside region (x0, y0, x1, y1).
+        Landmarks are always returned in full-frame pixels."""
+        if region is None:
+            pts = self.tracker.landmarks(frame_bgr)
+        else:
+            x0, y0, x1, y1 = region
+            pts = self.tracker.landmarks(frame_bgr[y0:y1, x0:x1])
+            if pts is not None:
+                pts = pts + np.array([x0, y0], dtype=np.float32)
         features = normalize(pts) if pts is not None else None
         if features is None:
             label, conf = None, 0.0

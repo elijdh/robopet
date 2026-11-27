@@ -28,7 +28,7 @@ Topics:
                 /odom                                            (nav_msgs/Odometry, optional)
                 /owner/name (std_msgs/String, transient local): the owner's name, from owner_node
                 /gesture/hand (std_msgs/String): hand_sign_node's JSON {"label", "confidence",
-                    "held", "box"}, only drawn on /body/annotated
+                    "held", "box", "crop"}, only drawn on /body/annotated
                 /fsm_state (std_msgs/String): fsm_node's state, only drawn on /body/annotated
     Publishes:  owner_info_topic (std_msgs/Float32MultiArray), /owner_info by default:
                     data = [bearing (rad), range (m)] of the owner's body centre, the format
@@ -43,6 +43,8 @@ Topics:
                 /owner/depth (std_msgs/Float32): the raw D435i depth reading at the body centre (m),
                     NaN when the camera had no reading (for watching / debugging)
                 /owner/state (std_msgs/String): SEARCHING / FACE / BODY / COASTING / LOST
+                /owner/box (std_msgs/String): JSON {"box": [x, y, w, h]} of the owner's body in
+                    image pixels, for hand_sign_node to crop around their hands
                 /body/annotated (sensor_msgs/Image): the camera picture with everything highlighted:
                     every body (name, hand sign, YOLO confidence, angle, depth), every face from
                     face_node (name + confidence), the hand and its sign, the current owner in
@@ -251,6 +253,8 @@ class BodyNode(Node):
         self.angle_pub = self.create_publisher(Float32, '/owner/angle', 10)
         self.depth_pub = self.create_publisher(Float32, '/owner/depth', 10)
         self.state_pub = self.create_publisher(String, '/owner/state', 10)
+        # owner's body box, so hand_sign_node can look for hands only around the owner
+        self.box_pub = self.create_publisher(String, '/owner/box', 10)
         self.image_pub = self.create_publisher(Image, '/body/annotated', 1)
         self.create_subscription(String, g('face_topic'), self.on_faces, 10)
         self.create_subscription(Image, g('color_topic'), self.on_color, qos_profile_sensor_data)
@@ -637,6 +641,7 @@ class BodyNode(Node):
             self.info_pub.publish(Float32MultiArray(data=[bearing, float(rng)]))
             self.angle_pub.publish(Float32(data=acc['angle']))
             self.depth_pub.publish(Float32(data=float('nan') if acc['depth'] is None else acc['depth']))
+            self.box_pub.publish(String(data=json.dumps({'box': [float(v) for v in acc['box'][:4]]})))
         self.log_status(now, dt, dets, acc, faces)
         self.fps = 0.8 * self.fps + 0.2 / max(dt, 1e-3)
         if self.image_pub.get_subscription_count() > 0 or self.show_window:
@@ -721,6 +726,11 @@ class BodyNode(Node):
             fc = (0, 200, 0) if f['name'] in self.owner_names else (0, 0, 255) if f['name'] == 'unknown' else (255, 120, 0)
             cv2.rectangle(frame, (a, b), (a + c, b + e), fc, 2)
             self.tag(frame, f"{f['name']} {f['conf']:.2f}", a, b - 22, fc, (255, 255, 255))
+
+        # where hand_sign_node is looking for hands (thin magenta square), when it crops
+        if self.hand_msg is not None and time.time() - self.hand_msg[0] < 0.5 and self.hand_msg[1].get('crop'):
+            x0, y0, x1, y1 = [int(v) for v in self.hand_msg[1]['crop']]
+            cv2.rectangle(frame, (x0, y0), (x1, y1), MAGENTA, 1)
 
         # the hand and its sign
         if hand is not None:

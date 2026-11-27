@@ -1,3 +1,4 @@
+from glob import glob
 from setuptools import find_packages, setup
 
 package_name = 'robopet_face'
@@ -10,6 +11,7 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/launch', glob('launch/*.py')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
@@ -20,6 +22,8 @@ setup(
     entry_points={
         'console_scripts': [
             "face_node=robopet_face.face_node:main",
+            "body_node=robopet_face.body_node:main",
+            "owner_node=robopet_face.owner_node:main"
         ],
     },
 )

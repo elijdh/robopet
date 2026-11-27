@@ -17,7 +17,7 @@ Topics:
                     (YuNet score that it is a face) and box [x, y, w, h] in image pixels
 
 Parameters:
-    face_dir: folder holding models/ (default ~/robopet_face)
+    face_dir: folder holding models/ (default: this package's installed share folder)
     min_conf: below this cosine similarity the face is called "unknown" (default 0.4)
     every_n: process every Nth frame to save CPU (default 3)
 """
@@ -32,6 +32,7 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 import numpy as np
+from ament_index_python.packages import get_package_share_directory
 
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
@@ -61,7 +62,7 @@ class FaceNode(Node):
     def __init__(self) -> None:
         super().__init__('face_node')
 
-        self.declare_parameter('face_dir', os.path.expanduser('~/robopet_face'))
+        self.declare_parameter('face_dir', get_package_share_directory('robopet_perception'))
         self.declare_parameter('min_conf', 0.4)
         self.declare_parameter('every_n', 3)
         face_dir = self.get_parameter('face_dir').value

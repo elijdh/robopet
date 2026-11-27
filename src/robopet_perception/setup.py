@@ -1,7 +1,7 @@
 from glob import glob
 from setuptools import find_packages, setup
 
-package_name = 'robopet_face'
+package_name = 'robopet_perception'
 
 setup(
     name=package_name,
@@ -11,19 +11,19 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
-        ('share/' + package_name + '/launch', glob('launch/*.py')),
+        ('share/' + package_name + '/models', glob('models/*')),
     ],
     install_requires=['setuptools'],
     zip_safe=True,
     maintainer='elijah',
     maintainer_email='elijah.chang@hotmail.com',
-    description='RoboPet face recognition',
+    description='RoboPet perception: faces, bodies and owner selection',
     license='TODO: License declaration',
     entry_points={
         'console_scripts': [
-            "face_node=robopet_face.face_node:main",
-            "body_node=robopet_face.body_node:main",
-            "owner_node=robopet_face.owner_node:main"
+            "face_node=robopet_perception.face_node:main",
+            "body_node=robopet_perception.body_node:main",
+            "owner_node=robopet_perception.owner_node:main"
         ],
     },
 )

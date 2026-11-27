@@ -1,33 +1,56 @@
 # RoboPet
 
-Face recognition for RoboPet on the F1Tenth car (ROS 2).
+A pet-like F1Tenth car (ROS 2): it recognizes its owner, follows them, and responds to hand signs.
 
-## Files
+## Packages
 
-| File | Purpose |
-|---|---|
-| `src/robopet_face/robopet_face/face_node.py` | ROS 2 node: recognizes faces in the camera feed and publishes the name |
-| `src/robopet_face/` (other files) | ROS 2 package setup |
-| `src/robopet_face/models/face_detection_yunet_2022mar.onnx` | Pretrained face detector (YuNet, OpenCV Model Zoo; 2022mar works with OpenCV 4.5.4) |
-| `src/robopet_face/models/face_recognition_sface_2021dec.onnx` | Pretrained face recognizer (SFace, OpenCV Model Zoo) |
-| `src/robopet_face/models/face_classifier.npz` | Our trained softmax classifier (weights, names, average embeddings) |
-| `data/embeddings.npz` | Face embeddings extracted from our training videos |
-| `tools/face_training/extract_embeddings.py` | Builds `embeddings.npz` from training videos |
-| `tools/face_training/train_classifier.py` | Trains and evaluates the classifier, saves `face_classifier.npz` |
-| `tools/face_training/webcam_classify.py` | Tests the classifier on a laptop webcam |
-| `tools/face_training/webcam_detect.py` | Tests face detection and matching on a laptop webcam |
+| Package | Nodes | Purpose |
+|---|---|---|
+| `robopet_perception` | `face_node`, `body_node`, `owner_node` | Recognizes faces, tracks the owner's body, decides who the owner is |
+| `robopet_gestures` | `hand_sign_node` | Recognizes hand signs (MediaPipe + our classifier) and sends drive requests |
+| `robopet_movement` | `fsm_node`, `pure_pursuit`, `gap_follow_node`, `safety_node`, `gesture_test_node` | Behaviour state machine, following, obstacle avoidance and safety |
+| `robopet_bringup` | (launch files only) | Starts everything, or parts of it |
 
 ## Run on the car
 
 ```
 colcon build
 source install/setup.bash
-ros2 run robopet_face face_node --ros-args -p face_dir:=$(pwd)
+ros2 launch robopet_bringup robopet.launch.py camera:=true
 ```
 
-`face_dir` is the folder containing `models/` (default `~/robopet_face`; the launch files use `/home/jetson/f1tenth_ws/src/robopet_face`). The training scripts in `tools/face_training/` use this repo's `src/robopet_face/models/` and `data/`.
+Start the car hardware separately. Other launch files in `robopet_bringup`:
 
-## Topics
+| Launch file | Starts |
+|---|---|
+| `robopet.launch.py` | Everything below |
+| `perception.launch.py` | Face, body and owner nodes (`camera:=true` also starts the RealSense) |
+| `gestures.launch.py` | Hand sign node |
+| `movement.launch.py` | FSM, pure pursuit, gap follow, safety |
+| `hand_drive.launch.py` | Gestures and movement, without perception |
+
+Launch arguments (e.g. `owner_name:=elijah`, `spin_speed:=1.0`) reach every included file.
+
+The models in `src/robopet_perception/models/` are installed with the package and used by default. `face_dir:=<folder>` points `face_node` and `body_node` at a different folder holding `models/`.
+
+## Face training
+
+| File | Purpose |
+|---|---|
+| `src/robopet_perception/models/face_detection_yunet_2022mar.onnx` | Pretrained face detector (YuNet, OpenCV Model Zoo; 2022mar works with OpenCV 4.5.4) |
+| `src/robopet_perception/models/face_recognition_sface_2021dec.onnx` | Pretrained face recognizer (SFace, OpenCV Model Zoo) |
+| `src/robopet_perception/models/face_classifier.npz` | Our trained classifier (weights, names, average embeddings) |
+| `src/robopet_perception/models/yolov8n.onnx` | Person detector for `body_node` (raw-head export for OpenCV 4.5.4) |
+| `data/embeddings.npz` | Face embeddings extracted from our training videos |
+| `tools/face_training/extract_embeddings.py` | Builds `embeddings.npz` from training videos in `data/videos/` |
+| `tools/face_training/extract_bag.py` | Adds faces from ROS 2 bags to `embeddings.npz` |
+| `tools/face_training/train_classifier.py` | Trains and evaluates the classifier, saves `face_classifier.npz` |
+| `tools/face_training/webcam_classify.py` | Tests the classifier on a laptop webcam |
+| `tools/face_training/webcam_detect.py` | Tests face detection and matching on a laptop webcam |
+
+The scripts use this repo's `src/robopet_perception/models/` and `data/`. After retraining, rebuild so the car uses the new classifier.
+
+## Face topics
 
 | Topic | Type | Direction |
 |---|---|---|

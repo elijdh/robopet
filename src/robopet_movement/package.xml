@@ -15,10 +15,6 @@
   <exec_depend>ackermann_msgs</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
 
-  <exec_depend>robopet_gestures</exec_depend>
-  <exec_depend>robopet_face</exec_depend>
-  <exec_depend>launch</exec_depend>
-  <exec_depend>launch_ros</exec_depend>
   <export>
     <build_type>ament_python</build_type>
   </export>

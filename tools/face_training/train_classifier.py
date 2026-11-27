@@ -6,7 +6,7 @@ from sklearn.metrics import accuracy_score, confusion_matrix
 
 # repo root; models are the ones the car uses
 FACE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODELS = os.path.join(FACE_DIR, "src", "robopet_face", "models")
+MODELS = os.path.join(FACE_DIR, "src", "robopet_perception", "models")
 
 DATA = os.path.join(FACE_DIR, "data/embeddings.npz")
 OUT = os.path.join(MODELS, "face_classifier.npz")

@@ -1,9 +1,9 @@
 <?xml version="1.0"?>
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
-  <name>robopet_face</name>
+  <name>robopet_perception</name>
   <version>0.0.0</version>
-  <description>RoboPet face recognition</description>
+  <description>RoboPet perception: faces, bodies and owner selection</description>
   <maintainer email="elijah.chang@hotmail.com">elijah</maintainer>
   <license>TODO: License declaration</license>
 
@@ -14,8 +14,7 @@
   <exec_depend>python3-opencv</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>nav_msgs</exec_depend>
-  <exec_depend>launch</exec_depend>
-  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

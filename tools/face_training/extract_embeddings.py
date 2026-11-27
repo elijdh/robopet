@@ -5,7 +5,7 @@ import numpy as np
 
 # repo root; models are the ones the car uses
 FACE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODELS = os.path.join(FACE_DIR, "src", "robopet_face", "models")
+MODELS = os.path.join(FACE_DIR, "src", "robopet_perception", "models")
 
 VIDEO_DIR = os.path.join(FACE_DIR, "data/videos")
 MODEL = os.path.join(MODELS, "face_detection_yunet_2022mar.onnx")

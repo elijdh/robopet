@@ -52,7 +52,7 @@ Topics:
                     someone is watching it (rqt_image_view), or set show_window:=true.
 
 Parameters:
-    yolo_path: YOLOv8n ONNX file (default /home/jetson/f1tenth_ws/src/robopet_face/models/yolov8n.onnx)
+    yolo_path: YOLOv8n ONNX file (default: models/yolov8n.onnx in this package's share folder)
     face_topic: face_node's detections topic (default /face/detections)
     face_max_age: face_node results older than this (s, vs the colour frame) are ignored
     max_rate: frames processed per second at most (default 10); only the newest frame is used
@@ -60,12 +60,14 @@ Parameters:
 """
 
 import json
+import os
 import time
 from typing import List, Optional, Tuple
 
 import cv2
 import numpy as np
 import rclpy
+from ament_index_python.packages import get_package_share_directory
 from cv_bridge import CvBridge
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -217,7 +219,7 @@ class BodyNode(Node):
         super().__init__('body_node')
 
         dp = self.declare_parameter
-        dp('yolo_path', '/home/jetson/f1tenth_ws/src/robopet_face/models/yolov8n.onnx')
+        dp('yolo_path', os.path.join(get_package_share_directory('robopet_perception'), 'models', 'yolov8n.onnx'))
         dp('face_topic', '/face/detections')
         dp('face_max_age', 0.3)       # s: face_node results further than this from the colour frame are ignored
         dp('max_rate', 10.0)

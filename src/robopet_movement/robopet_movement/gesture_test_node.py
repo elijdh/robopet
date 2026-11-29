@@ -5,7 +5,7 @@ from rclpy.node import Node
 from std_msgs.msg import String
 
 
-GESTURES = ('stop', 'spin', 'come', 'switch_owner')
+GESTURES = ('stop', 'wiggle', 'come', 'switch_owner')
 
 
 class GestureTestNode(Node):

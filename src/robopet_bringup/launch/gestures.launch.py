@@ -16,6 +16,6 @@ def start(context):
 def generate_launch_description():
     defaults = dict(image_topic='/camera/camera/color/image_raw', loss_timeout='1.0',
                     palm_command='stop', point_command='switch_owner',
-                    point_down_command='come', thumb_side_command='spin')
+                    point_down_command='come', thumb_side_command='wiggle')
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()]
                              + [OpaqueFunction(function=start)])

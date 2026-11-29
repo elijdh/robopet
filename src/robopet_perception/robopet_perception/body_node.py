@@ -769,7 +769,7 @@ class BodyNode(Node):
             self.text(frame, t, (8, 22 + 22 * i))
 
         # fsm_node's state, top right (grey when fsm_node has gone quiet)
-        fsm_colours = {'STOP': (0, 0, 220), 'FOLLOW': GREEN, 'SEARCH': (0, 140, 255), 'SPIN': MAGENTA}
+        fsm_colours = {'STOP': (0, 0, 220), 'FOLLOW': GREEN, 'SEARCH': (0, 140, 255), 'WIGGLE': MAGENTA}
         if self.fsm_msg is not None and time.time() - self.fsm_msg[0] < 1.0:
             fsm, fsm_col = self.fsm_msg[1], fsm_colours.get(self.fsm_msg[1], (128, 128, 128))
         else:

@@ -3,13 +3,13 @@ Behaviour state machine node for the RoboPet project (F1Tenth).
 
 Takes the hand gesture commands and the owner's position and decides what the
 car should be doing: stopped, following the owner, searching for the owner, or
-spinning in a circle. The FSM itself only drives the car in STOP and SPIN.
+wiggling its wheels. The FSM itself only drives the car in STOP and WIGGLE.
 Instead of gating the other nodes, it publishes its state, and safety_node
 uses that state to decide whose drive requests to obey:
 
-    STOP, SPIN: this node (/fsm_drive)
-    FOLLOW:     pure pursuit (/pursuit_drive)
-    SEARCH:     gap follow (/drive_request)
+    STOP, WIGGLE: this node (/fsm_drive)
+    FOLLOW:       pure pursuit (/pursuit_drive)
+    SEARCH:       gap follow (/drive_request)
 
 While following, this node forwards the owner's bearing and range to pure
 pursuit. Drive commands from this node go to /fsm_drive, not /drive, so that
@@ -17,20 +17,13 @@ safety_node can check them before they reach the car.
 
 States:
     STOP: hold still. Start-up state, and also where the car goes after a
-        spin, a search timeout, or a switch_owner gesture.
+        wiggle, a search timeout, or a switch_owner gesture.
     FOLLOW: pure pursuit drives toward the owner. This node publishes no
         drive commands, only the owner's position.
     SEARCH: the owner was lost. Gap follow drives (safety_node caps its speed)
         until the owner is seen again. This node publishes no drive commands.
-
-    ======================================================
-                    NO LONGER DOING SPIN
-    SPIN: drive one lap of a tight circle, then go to STOP.
-    ======================================================
-    
-    WIGGLE: wiggly wobbly wiggly wobbly those wheels with the hand signal of spin.
-
-
+    WIGGLE: swing the steering left and right WIGGLE_COUNT times with the car
+        standing still, then go to STOP.
 
 Topics:
     Subscribes: gesture_topic parameter (std_msgs/String), /hand_gesture by default
@@ -46,15 +39,14 @@ Topics:
                     source it obeys.
 
 Parameters (defaults are the values used on the car; override for tuning):
-    gesture_topic: gesture commands: "stop", "spin", "come" or "switch_owner"
+    gesture_topic: gesture commands: "stop", "wiggle", "come" or "switch_owner"
     owner_topic: owner bearing and range from the tracker
     follow_target_topic: owner info forwarded to pure pursuit while following
     state_topic: name of the current state, read by safety_node
     owner_timeout: seconds without owner info before the owner counts as lost
     search_timeout: seconds of searching before giving up and stopping, 0 or
         less to search forever
-    spin_speed: speed during the spin (m/s)
-    spin_steer_deg: steering angle during the spin (deg, positive = left)
+    wiggle_steer_deg: how far the wheels swing each way during the wiggle (deg)
 """
 
 from enum import Enum, auto
@@ -67,7 +59,7 @@ from std_msgs.msg import Float32MultiArray, String
 from ackermann_msgs.msg import AckermannDriveStamped
 
 # How often the state machine checks timeouts and publishes commands (s).
-# 20 Hz is fast enough that STOP and SPIN commands never look stale to
+# 20 Hz is fast enough that STOP and WIGGLE commands never look stale to
 # safety_node, and the state is republished often enough that safety_node
 # always knows who to obey.
 TICK_PERIOD = 0.05
@@ -83,25 +75,17 @@ OWNER_TIMEOUT = 0.5
 # search forever.
 SEARCH_TIMEOUT = 10.0
 
-# Spin: the car drives a circle at constant speed with the steering held at a
-# fixed angle. An Ackermann car can't rotate in place, so this is the tightest
-# turn it can do. Positive steering is left, so the spin is always
-# anticlockwise.
-SPIN_SPEED = 0.8
-SPIN_STEER = np.deg2rad(15)
-
-# The amount of times the wheels go left to right
-# The time it gives for the wheels to stay on each side.
-WIGGLE_COUNT = 3 
+# Wiggle: the car stands still and swings its steering left and right.
+# WIGGLE_STEER is how far the wheels turn each way (positive = left first),
+# WIGGLE_COUNT is how many left-right swings, and WIGGLE_HALF_PERIOD is how
+# long each side is held (s), long enough for the servo to reach the angle.
+WIGGLE_STEER = np.deg2rad(15)
+WIGGLE_COUNT = 3
 WIGGLE_HALF_PERIOD = 0.3
-
-# Distance between the front and rear axles (m). Used with the spin steering
-# angle to work out the circle radius: radius = WHEELBASE / tan(steer).
-WHEELBASE = 0.33
 
 # Gesture names expected on gesture_topic.
 GESTURE_STOP = "stop"
-GESTURE_SPIN = "spin"
+GESTURE_WIGGLE = "wiggle"
 GESTURE_COME = "come"
 GESTURE_SWITCH_OWNER = "switch_owner"
 
@@ -111,15 +95,15 @@ class State(Enum):
     STOP = auto()
     FOLLOW = auto()
     SEARCH = auto()
-    SPIN = auto()
+    WIGGLE = auto()
 
 
 class BehaviourFSM(Node):
     """
-    Switch the car between STOP, FOLLOW, SEARCH and SPIN.
+    Switch the car between STOP, FOLLOW, SEARCH and WIGGLE.
 
     Subscribes to the hand gesture and the owner's position. Gestures cause
-    transitions (stop always wins, and only stop is accepted during a spin).
+    transitions (stop always wins, and only stop is accepted during a wiggle).
     Owner visibility causes the FOLLOW <-> SEARCH transitions. A timer runs the
     current state's behaviour and republishes the state on every tick.
 
@@ -128,13 +112,12 @@ class BehaviourFSM(Node):
         Receives gestures and owner info, and calls the matching callbacks.
         state: The current State.
         state_entered: Time the current state was entered (s), used for the
-            spin and search timers.
+            wiggle and search timers.
         owner_msg: The most recent owner_info message, or None before the
             first one.
         owner_time: When owner_msg arrived (s). -inf before the first one, so
             the owner starts out as not visible.
-        spin_duration: How long one lap of the spin circle takes (s), worked
-            out from the spin speed, steering angle and wheelbase.
+        wiggle_duration: How long the whole wiggle takes (s).
     """
     def __init__(self):
         super().__init__('fsm_node')
@@ -145,8 +128,7 @@ class BehaviourFSM(Node):
         self.declare_parameter('state_topic', '/fsm_state')
         self.declare_parameter('owner_timeout', OWNER_TIMEOUT)
         self.declare_parameter('search_timeout', SEARCH_TIMEOUT)
-        self.declare_parameter('spin_speed', SPIN_SPEED)
-        self.declare_parameter('spin_steer_deg', float(np.rad2deg(SPIN_STEER)))
+        self.declare_parameter('wiggle_steer_deg', float(np.rad2deg(WIGGLE_STEER)))
 
         gesture_topic = self.get_parameter('gesture_topic').value
         owner_topic = self.get_parameter('owner_topic').value
@@ -154,35 +136,14 @@ class BehaviourFSM(Node):
         state_topic = self.get_parameter('state_topic').value
         self.owner_timeout = self.get_parameter('owner_timeout').value
         self.search_timeout = self.get_parameter('search_timeout').value
-        self.spin_speed = self.get_parameter('spin_speed').value
-        self.spin_steer = np.deg2rad(float(self.get_parameter('spin_steer_deg').value))
+        self.wiggle_steer = np.deg2rad(float(self.get_parameter('wiggle_steer_deg').value))
         drive_topic = '/fsm_drive'
 
-        # One lap of the spin circle. The turning radius at a fixed steering
-        # angle is WHEELBASE / tan(steer), and a lap is 2 * pi * radius long,
-        # so the time for one lap is that distance divided by the speed.
+        # Each swing is one half-period to the left and one to the right.
+        self.wiggle_duration = 2 * WIGGLE_COUNT * WIGGLE_HALF_PERIOD
+        self.get_logger().info(f"Wiggle time {self.wiggle_duration:.1f} s")
 
-        """
-        still using spin so we dont have to change gesture node and launch files
-        """
-
-        # spin_radius = WHEELBASE / np.tan(self.spin_steer)
-        # if self.spin_speed <= 0 or abs(self.spin_steer) < 1e-6:
-        #     raise ValueError('Spin speed must be positive and steering nonzero')
-        # self.spin_duration = abs(2.0 * np.pi * spin_radius / self.spin_speed)
-        # self.get_logger().info(
-        #     f"Spin radius {spin_radius:.2f} m, lap time {self.spin_duration:.1f} s")
-
-        """
-        Wiggle: Wiggle the steering left and right WIGGLE_COUNT times with the
-        car standing still. Each side is held for WIGGLE_HALF_PERIOD seconds,
-        to gives the wheels time to reach the end of its travel.
-        """
-
-        self.spin_duration = 2 * WIGGLE_COUNT * WIGGLE_HALF_PERIOD
-        self.get_logger().info(f"Wiggle time {self.spin_duration:.1f} s")
-
-        # Publisher used to send steering and speed commands (STOP and SPIN).
+        # Publisher used to send steering and speed commands (STOP and WIGGLE).
         self.publisher_ = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
 
         # Publishers used to tell pure pursuit who to follow, and to tell
@@ -224,11 +185,11 @@ class BehaviourFSM(Node):
 
         The gesture node only publishes once a new command has been read for
         long enough, so every message here is a real command. Rules:
-            stop: always goes to STOP, even in the middle of a spin.
-            Any other gesture during a spin is ignored.
+            stop: always goes to STOP, even in the middle of a wiggle.
+            Any other gesture during a wiggle is ignored.
             come: go to FOLLOW. If the owner isn't visible, the next tick
                 drops straight to SEARCH.
-            spin: go to SPIN, only from STOP or FOLLOW.
+            wiggle: go to WIGGLE, only from STOP or FOLLOW.
             switch_owner: go to STOP and ask owner_node to switch owner.
 
         Args:
@@ -243,13 +204,13 @@ class BehaviourFSM(Node):
         gesture = msg.data.strip().lower()
         self.get_logger().info(f"Gesture '{gesture}' received in {self.state.name}")
 
-        # Stop beats everything else, including a spin in progress.
+        # Stop beats everything else, including a wiggle in progress.
         if gesture == GESTURE_STOP:
             self.transition(State.STOP)
             return
 
-        # While spinning, only stop is accepted, so the car finishes its circle.
-        if self.state == State.SPIN:
+        # While wiggling, only stop is accepted, so the car finishes the wiggle.
+        if self.state == State.WIGGLE:
             return
 
         if gesture == GESTURE_COME:
@@ -258,11 +219,11 @@ class BehaviourFSM(Node):
             else:
                 self.get_logger().warn('COME blocked: no fresh /owner_info tracker data; staying STOP')
                 self.transition(State.STOP)
-        elif gesture == GESTURE_SPIN:
-            # Spinning while searching would just waste the search, so the
-            # spin is only allowed from the two calm states.
+        elif gesture == GESTURE_WIGGLE:
+            # Wiggling while searching would just waste the search, so the
+            # wiggle is only allowed from the two calm states.
             if self.state in (State.STOP, State.FOLLOW):
-                self.transition(State.SPIN)
+                self.transition(State.WIGGLE)
         elif gesture == GESTURE_SWITCH_OWNER:
             self.get_logger().info('SWITCH OWNER: stopped, asking owner_node to switch')
             self.switch_publisher_.publish(String(data=GESTURE_SWITCH_OWNER))
@@ -340,7 +301,8 @@ class BehaviourFSM(Node):
         SEARCH: if the owner is back go to FOLLOW, if the search has gone on
             too long go to STOP. No drive command is published here;
             safety_node obeys gap follow in this state.
-        SPIN: drive the circle until one lap is done, then go to STOP.
+        WIGGLE: swing the steering left and right with zero speed until the
+            wiggle time is up, then go to STOP.
 
         The state is republished every tick, so safety_node always knows who
         to obey, even if it starts after this node.
@@ -372,24 +334,15 @@ class BehaviourFSM(Node):
                 self.get_logger().warn("Search timed out, stopping")
                 self.transition(State.STOP)
 
-        # elif self.state == State.SPIN:
-        #     if now - self.state_entered >= self.spin_duration:
-        #         self.transition(State.STOP)
-        #     else:
-        #         drive_msg = AckermannDriveStamped()
-        #         drive_msg.drive.steering_angle = float(self.spin_steer)
-        #         drive_msg.drive.speed = float(self.spin_speed)
-        #         self.publisher_.publish(drive_msg)
-
-        elif self.state == State.SPIN:
+        elif self.state == State.WIGGLE:
             elapsed = now - self.state_entered
-            if elapsed >= self.spin_duration:
+            if elapsed >= self.wiggle_duration:
                 self.transition(State.STOP)
             else:
-            # Even half-periods steer left, odd ones steer right.
+                # Even half-periods steer left, odd ones steer right.
                 side = 1.0 if int(elapsed / WIGGLE_HALF_PERIOD) % 2 == 0 else -1.0
                 drive_msg = AckermannDriveStamped()
-                drive_msg.drive.steering_angle = float(side * self.spin_steer)
+                drive_msg.drive.steering_angle = float(side * self.wiggle_steer)
                 drive_msg.drive.speed = 0.0   # wheels turn, car stays put
                 self.publisher_.publish(drive_msg)
 

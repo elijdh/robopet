@@ -22,14 +22,14 @@ class HandSignNode(Node):
         defaults = dict(image_topic='/camera/camera/color/image_raw',
                         confidence_threshold=0.8, hold_frames=5, loss_timeout=1.0, box_timeout=0.5,
                         palm_command='stop', point_command='switch_owner',
-                        point_down_command='come', thumb_side_command='spin')
+                        point_down_command='come', thumb_side_command='wiggle')
         for name, value in defaults.items():
             self.declare_parameter(name, value)
         p = lambda name: self.get_parameter(name).value
         mapping = {label: p(label + '_command') for label in
                    ('palm', 'point', 'point_down', 'thumb_side')}
-        if not set(mapping.values()) <= {'stop', 'come', 'spin', 'switch_owner'}:
-            raise ValueError('Gesture mappings must be stop, come, spin or switch_owner')
+        if not set(mapping.values()) <= {'stop', 'come', 'wiggle', 'switch_owner'}:
+            raise ValueError('Gesture mappings must be stop, come, wiggle or switch_owner')
         if not 0 < p('confidence_threshold') <= 1 or p('hold_frames') < 1 or p('loss_timeout') <= 0:
             raise ValueError('Invalid gesture threshold, frame count or timeout')
         checkpoint = Path(get_package_share_directory('robopet_gestures')) / 'checkpoints/gesture_model.npz'

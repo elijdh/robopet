@@ -29,7 +29,7 @@ Start the car hardware separately. Other launch files in `robopet_bringup`:
 | `movement.launch.py` | FSM, pure pursuit, gap follow, safety |
 | `hand_drive.launch.py` | Gestures and movement, without perception |
 
-Launch arguments (e.g. `owner_name:=elijah`, `spin_speed:=1.0`) reach every included file.
+Launch arguments (e.g. `owner_name:=elijah`, `wiggle_steer_deg:=20.0`) reach every included file.
 
 The models in `src/robopet_perception/models/` are installed with the package and used by default. `face_dir:=<folder>` points `face_node` and `body_node` at a different folder holding `models/`.
 

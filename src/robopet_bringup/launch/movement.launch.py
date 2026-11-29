@@ -10,7 +10,7 @@ def start(context):
     trim = {'steering_trim_deg': float(value('steering_trim_deg'))}
     return [
         Node(package='robopet_movement', executable='fsm_node', output='screen',
-             parameters=[{'spin_speed': float(value('spin_speed'))}]),
+             parameters=[{'wiggle_steer_deg': float(value('wiggle_steer_deg'))}]),
         Node(package='robopet_movement', executable='pure_pursuit', output='screen', parameters=[trim]),
         Node(package='robopet_movement', executable='gap_follow_node', output='screen', parameters=[trim],
              remappings=[('/scan', value('scan_topic'))]),
@@ -22,6 +22,6 @@ def start(context):
 
 def generate_launch_description():
     defaults = dict(drive_topic='/drive', scan_topic='/scan', odom_topic='/odom',
-                    spin_speed='0.8', steering_trim_deg='0.0')
+                    wiggle_steer_deg='15.0', steering_trim_deg='0.0')
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()]
                              + [OpaqueFunction(function=start)])

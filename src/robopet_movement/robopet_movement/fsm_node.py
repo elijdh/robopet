@@ -22,7 +22,15 @@ States:
         drive commands, only the owner's position.
     SEARCH: the owner was lost. Gap follow drives (safety_node caps its speed)
         until the owner is seen again. This node publishes no drive commands.
+
+    ======================================================
+                    NO LONGER DOING SPIN
     SPIN: drive one lap of a tight circle, then go to STOP.
+    ======================================================
+    
+    WIGGLE: wiggly wobbly wiggly wobbly those wheels with the hand signal of spin.
+
+
 
 Topics:
     Subscribes: gesture_topic parameter (std_msgs/String), /hand_gesture by default
@@ -81,6 +89,11 @@ SEARCH_TIMEOUT = 10.0
 # anticlockwise.
 SPIN_SPEED = 0.8
 SPIN_STEER = np.deg2rad(15)
+
+# The amount of times the wheels go left to right
+# The time it gives for the wheels to stay on each side.
+WIGGLE_COUNT = 3 
+WIGGLE_HALF_PERIOD = 0.3
 
 # Distance between the front and rear axles (m). Used with the spin steering
 # angle to work out the circle radius: radius = WHEELBASE / tan(steer).
@@ -148,12 +161,26 @@ class BehaviourFSM(Node):
         # One lap of the spin circle. The turning radius at a fixed steering
         # angle is WHEELBASE / tan(steer), and a lap is 2 * pi * radius long,
         # so the time for one lap is that distance divided by the speed.
-        spin_radius = WHEELBASE / np.tan(self.spin_steer)
-        if self.spin_speed <= 0 or abs(self.spin_steer) < 1e-6:
-            raise ValueError('Spin speed must be positive and steering nonzero')
-        self.spin_duration = abs(2.0 * np.pi * spin_radius / self.spin_speed)
-        self.get_logger().info(
-            f"Spin radius {spin_radius:.2f} m, lap time {self.spin_duration:.1f} s")
+
+        """
+        still using spin so we dont have to change gesture node and launch files
+        """
+
+        # spin_radius = WHEELBASE / np.tan(self.spin_steer)
+        # if self.spin_speed <= 0 or abs(self.spin_steer) < 1e-6:
+        #     raise ValueError('Spin speed must be positive and steering nonzero')
+        # self.spin_duration = abs(2.0 * np.pi * spin_radius / self.spin_speed)
+        # self.get_logger().info(
+        #     f"Spin radius {spin_radius:.2f} m, lap time {self.spin_duration:.1f} s")
+
+        """
+        Wiggle: Wiggle the steering left and right WIGGLE_COUNT times with the
+        car standing still. Each side is held for WIGGLE_HALF_PERIOD seconds,
+        to gives the wheels time to reach the end of its travel.
+        """
+
+        self.spin_duration = 2 * WIGGLE_COUNT * WIGGLE_HALF_PERIOD
+        self.get_logger().info(f"Wiggle time {self.spin_duration:.1f} s")
 
         # Publisher used to send steering and speed commands (STOP and SPIN).
         self.publisher_ = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
@@ -345,13 +372,25 @@ class BehaviourFSM(Node):
                 self.get_logger().warn("Search timed out, stopping")
                 self.transition(State.STOP)
 
+        # elif self.state == State.SPIN:
+        #     if now - self.state_entered >= self.spin_duration:
+        #         self.transition(State.STOP)
+        #     else:
+        #         drive_msg = AckermannDriveStamped()
+        #         drive_msg.drive.steering_angle = float(self.spin_steer)
+        #         drive_msg.drive.speed = float(self.spin_speed)
+        #         self.publisher_.publish(drive_msg)
+
         elif self.state == State.SPIN:
-            if now - self.state_entered >= self.spin_duration:
+            elapsed = now - self.state_entered
+            if elapsed >= self.spin_duration:
                 self.transition(State.STOP)
             else:
+            # Even half-periods steer left, odd ones steer right.
+                side = 1.0 if int(elapsed / WIGGLE_HALF_PERIOD) % 2 == 0 else -1.0
                 drive_msg = AckermannDriveStamped()
-                drive_msg.drive.steering_angle = float(self.spin_steer)
-                drive_msg.drive.speed = float(self.spin_speed)
+                drive_msg.drive.steering_angle = float(side * self.spin_steer)
+                drive_msg.drive.speed = 0.0   # wheels turn, car stays put
                 self.publisher_.publish(drive_msg)
 
         self.publish_state()

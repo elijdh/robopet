@@ -45,6 +45,8 @@ Topics:
                 /owner/state (std_msgs/String): SEARCHING / FACE / BODY / COASTING / LOST
                 /owner/box (std_msgs/String): JSON {"box": [x, y, w, h]} of the owner's body in
                     image pixels, for hand_sign_node to crop around their hands
+                /people/nearest (std_msgs/Float32): distance (m) from the camera to the nearest
+                    detected person of any identity, every processed frame; inf when nobody is seen
                 /body/annotated (sensor_msgs/Image): the camera picture with everything highlighted:
                     every body (name, hand sign, YOLO confidence, angle, depth), every face from
                     face_node (name + confidence), the hand and its sign, the current owner in
@@ -256,6 +258,8 @@ class BodyNode(Node):
         self.state_pub = self.create_publisher(String, '/owner/state', 10)
         # owner's body box, so hand_sign_node can look for hands only around the owner
         self.box_pub = self.create_publisher(String, '/owner/box', 10)
+        # distance to the nearest person of ANY identity, for fsm_node's person check
+        self.nearest_pub = self.create_publisher(Float32, '/people/nearest', 10)
         self.image_pub = self.create_publisher(Image, '/body/annotated', 1)
         self.create_subscription(String, g('face_topic'), self.on_faces, 10)
         self.create_subscription(Image, g('color_topic'), self.on_color, qos_profile_sensor_data)
@@ -517,6 +521,14 @@ class BodyNode(Node):
         for d in dets:
             self.measure(d, depth)
             d['owner_face'] = d['face'] is not None and d['face']['name'] in self.owner_names
+
+        # Nearest person of any identity (owner, someone known, stranger), for fsm_node.
+        # Weak boxes count too: a person close to the car is often cut off by the frame
+        # edge and only weakly detected. Distance is from the camera, along the floor.
+        # inf = nobody seen; published every processed frame so a silent topic means
+        # body_node has stopped, not "nobody near".
+        ranges = [float(np.hypot(d['z'][0] - self.cam_x, d['z'][1])) for d in dets]
+        self.nearest_pub.publish(Float32(data=min(ranges) if ranges else float('inf')))
 
         # 3. predict where the owner is now (car motion removed)
         dx, dy, dyaw = self.ego_delta()

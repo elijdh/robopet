@@ -7,7 +7,7 @@ wiggling its wheels. The FSM itself only drives the car in STOP and WIGGLE.
 Instead of gating the other nodes, it publishes its state, and safety_node
 uses that state to decide whose drive requests to obey:
 
-    STOP, WIGGLE: this node (/fsm_drive)
+    STOP, WIGGLE, HOLD: this node (/fsm_drive)
     FOLLOW:       pure pursuit (/pursuit_drive)
     SEARCH:       gap follow (/drive_request)
 
@@ -24,11 +24,18 @@ States:
         until the owner is seen again. This node publishes no drive commands.
     WIGGLE: swing the steering left and right WIGGLE_COUNT times with the car
         standing still, then go to STOP.
+    HOLD: the owner is lost but a person (anyone body_node detects) is within
+        person_range, so the car stays still instead of searching (gap follow
+        would drive off next to them). Owner seen again -> FOLLOW. Once nobody
+        has been within person_range for hold_clear_time -> SEARCH.
 
 Topics:
     Subscribes: gesture_topic parameter (std_msgs/String), /hand_gesture by default
                 owner_topic parameter (std_msgs/Float32MultiArray),
                     /owner_info by default, data = [bearing (rad), range (m)]
+                people_topic parameter (std_msgs/Float32), /people/nearest by
+                    default: body_node's distance to the nearest person of any
+                    identity (inf = nobody seen)
     Publishes:  /fsm_drive (ackermann_msgs/AckermannDriveStamped)
                 /owner/switch_request (std_msgs/String): asks owner_node to hand
                     ownership to the person the owner points at
@@ -47,6 +54,10 @@ Parameters (defaults are the values used on the car; override for tuning):
     search_timeout: seconds of searching before giving up and stopping, 0 or
         less to search forever
     wiggle_steer_deg: how far the wheels swing each way during the wiggle (deg)
+    person_range: with the owner lost, a person closer than this (m) means HOLD
+        instead of SEARCH
+    hold_clear_time: s with nobody within person_range before HOLD gives up on
+        the owner reappearing and goes to SEARCH
 """
 
 from enum import Enum, auto
@@ -55,7 +66,7 @@ import rclpy
 from rclpy.node import Node
 
 import numpy as np
-from std_msgs.msg import Float32MultiArray, String
+from std_msgs.msg import Float32, Float32MultiArray, String
 from ackermann_msgs.msg import AckermannDriveStamped
 
 # How often the state machine checks timeouts and publishes commands (s).
@@ -83,6 +94,16 @@ WIGGLE_STEER = np.deg2rad(15)
 WIGGLE_COUNT = 3
 WIGGLE_HALF_PERIOD = 0.3
 
+# HOLD. With the owner lost, a person closer than PERSON_RANGE (m) keeps the car
+# in HOLD instead of SEARCH. Once nobody is that close, the car waits
+# HOLD_CLEAR_TIME (s) for the owner to reappear (-> FOLLOW) before searching.
+PERSON_RANGE = 2.0
+HOLD_CLEAR_TIME = 1.0
+
+# body_node publishes /people/nearest every processed frame (4-10 Hz); readings
+# older than this (s) are ignored, so a stopped body_node counts as "nobody seen".
+PEOPLE_TIMEOUT = 1.0
+
 # Gesture names expected on gesture_topic.
 GESTURE_STOP = "stop"
 GESTURE_WIGGLE = "wiggle"
@@ -96,6 +117,7 @@ class State(Enum):
     FOLLOW = auto()
     SEARCH = auto()
     WIGGLE = auto()
+    HOLD = auto()
 
 
 class BehaviourFSM(Node):
@@ -129,6 +151,9 @@ class BehaviourFSM(Node):
         self.declare_parameter('owner_timeout', OWNER_TIMEOUT)
         self.declare_parameter('search_timeout', SEARCH_TIMEOUT)
         self.declare_parameter('wiggle_steer_deg', float(np.rad2deg(WIGGLE_STEER)))
+        self.declare_parameter('people_topic', '/people/nearest')
+        self.declare_parameter('person_range', PERSON_RANGE)
+        self.declare_parameter('hold_clear_time', HOLD_CLEAR_TIME)
 
         gesture_topic = self.get_parameter('gesture_topic').value
         owner_topic = self.get_parameter('owner_topic').value
@@ -137,6 +162,8 @@ class BehaviourFSM(Node):
         self.owner_timeout = self.get_parameter('owner_timeout').value
         self.search_timeout = self.get_parameter('search_timeout').value
         self.wiggle_steer = np.deg2rad(float(self.get_parameter('wiggle_steer_deg').value))
+        self.person_range = float(self.get_parameter('person_range').value)
+        self.hold_clear_time = float(self.get_parameter('hold_clear_time').value)
         drive_topic = '/fsm_drive'
 
         # Each swing is one half-period to the left and one to the right.
@@ -157,11 +184,16 @@ class BehaviourFSM(Node):
             String, gesture_topic, self.gesture_callback, 10)
         self.owner_subscriber_ = self.create_subscription(
             Float32MultiArray, owner_topic, self.owner_callback, 10)
+        self.people_subscriber_ = self.create_subscription(
+            Float32, self.get_parameter('people_topic').value, self.people_callback, 10)
 
         self.state = State.STOP
         self.state_entered = self.now()
         self.owner_msg = None
         self.owner_time = -np.inf
+        self.nearest = np.inf            # distance (m) to the nearest person, from body_node
+        self.nearest_time = -np.inf      # when that reading arrived (s)
+        self.clear_since = None          # in HOLD: when nobody was last within person_range (s)
 
         # Timer that runs the current state's behaviour.
         self.timer_ = self.create_timer(TICK_PERIOD, self.timer_callback)
@@ -189,7 +221,7 @@ class BehaviourFSM(Node):
             Any other gesture during a wiggle is ignored.
             come: go to FOLLOW. If the owner isn't visible, the next tick
                 drops straight to SEARCH.
-            wiggle: go to WIGGLE, only from STOP or FOLLOW.
+            wiggle: go to WIGGLE, only from STOP, FOLLOW or HOLD.
             switch_owner: go to STOP and ask owner_node to switch owner.
 
         Args:
@@ -222,7 +254,7 @@ class BehaviourFSM(Node):
         elif gesture == GESTURE_WIGGLE:
             # Wiggling while searching would just waste the search, so the
             # wiggle is only allowed from the two calm states.
-            if self.state in (State.STOP, State.FOLLOW):
+            if self.state in (State.STOP, State.FOLLOW, State.HOLD):
                 self.transition(State.WIGGLE)
         elif gesture == GESTURE_SWITCH_OWNER:
             self.get_logger().info('SWITCH OWNER: stopped, asking owner_node to switch')
@@ -253,6 +285,23 @@ class BehaviourFSM(Node):
 
         self.owner_msg = msg
         self.owner_time = self.now()
+
+    def people_callback(self, msg):
+        """Remember body_node's distance to the nearest person (inf = nobody seen)."""
+        self.nearest = float(msg.data)
+        self.nearest_time = self.now()
+
+    def person_near(self):
+        """
+        Check whether anyone body_node detects is within person_range.
+
+        Returns:
+            near: True if the latest /people/nearest reading is recent and
+                closer than person_range. False if nobody is that close, or
+                body_node's reading is too old.
+        """
+        fresh = (self.now() - self.nearest_time) < PEOPLE_TIMEOUT
+        return fresh and self.nearest < self.person_range
 
     def owner_visible(self):
         """
@@ -287,6 +336,7 @@ class BehaviourFSM(Node):
 
         self.get_logger().info(f"{self.state.name} -> {new_state.name}")
         self.state = new_state
+        self.clear_since = None
         self.state_entered = self.now()
         self.publish_state()
 
@@ -295,14 +345,18 @@ class BehaviourFSM(Node):
         Run the current state's behaviour once. Called by the timer every tick.
 
         STOP: publish a stop so nothing stale keeps the car moving.
-        FOLLOW: if the owner is lost go to SEARCH, otherwise forward the
+        FOLLOW: if the owner is lost go to HOLD (someone within person_range)
+            or SEARCH (nobody that close), otherwise forward the
             owner info to pure pursuit. No drive command is published here;
             safety_node obeys pure pursuit in this state.
-        SEARCH: if the owner is back go to FOLLOW, if the search has gone on
-            too long go to STOP. No drive command is published here;
+        SEARCH: if the owner is back go to FOLLOW, if someone comes within
+            person_range go to HOLD, if the search has gone on too long go to STOP. No drive command is published here;
             safety_node obeys gap follow in this state.
         WIGGLE: swing the steering left and right with zero speed until the
             wiggle time is up, then go to STOP.
+        HOLD: publish a stop. Owner seen -> FOLLOW. Someone within
+            person_range -> keep holding. Nobody that close for
+            hold_clear_time -> SEARCH.
 
         The state is republished every tick, so safety_node always knows who
         to obey, even if it starts after this node.
@@ -320,19 +374,39 @@ class BehaviourFSM(Node):
             self.publish_stop()
 
         elif self.state == State.FOLLOW:
-            if not self.owner_visible():
+            if self.owner_visible():
+                self.target_publisher_.publish(self.owner_msg)
+            elif self.person_near():
+                # Owner lost but someone is close: hold still instead of searching.
+                self.transition(State.HOLD)
+            else:
                 # The owner has gone quiet, so stop trusting the old position
                 # and start looking for them.
                 self.transition(State.SEARCH)
-            else:
-                self.target_publisher_.publish(self.owner_msg)
 
         elif self.state == State.SEARCH:
             if self.owner_visible():
                 self.transition(State.FOLLOW)
+            elif self.person_near():
+                # Someone came close while searching: stop and hold.
+                self.transition(State.HOLD)
             elif self.search_timeout > 0 and now - self.state_entered > self.search_timeout:
                 self.get_logger().warn("Search timed out, stopping")
                 self.transition(State.STOP)
+
+        elif self.state == State.HOLD:
+            self.publish_stop()
+            if self.owner_visible():
+                self.transition(State.FOLLOW)
+            elif self.person_near():
+                self.clear_since = None           # someone still close: keep holding
+            elif self.clear_since is None:
+                self.clear_since = now            # nobody close: give the owner hold_clear_time to reappear
+            elif now - self.clear_since >= self.hold_clear_time:
+                self.get_logger().info(
+                    f"Nobody within {self.person_range:.1f} m for {self.hold_clear_time:.1f} s "
+                    "and owner not seen, searching")
+                self.transition(State.SEARCH)
 
         elif self.state == State.WIGGLE:
             elapsed = now - self.state_entered

@@ -248,13 +248,7 @@ class GapFollow(Node):
         # float() converts the numpy value to a plain Python float, as the message requires
         drive_msg.drive.steering_angle = float(trimmed_angle)
 
-        # Target speed from the clear distance along the steering direction:
-        # the closest valid reading within +/- SPEED_WINDOW of it.
-        window = np.abs(angles - steering_angle) <= SPEED_WINDOW
-        window_ranges = clean_ranges[window]
-        window_ranges = window_ranges[window_ranges > 0]  # 0 = invalid reading
-        path_distance = np.min(window_ranges) if window_ranges.size else 0.0
-        target_speed = np.interp(path_distance, SPEED_DISTANCES, SPEED_LIMITS)
+        target_speed = self.path_speed(clean_ranges, angles, steering_angle)
 
         # Smooth toward the target so speed changes gradually between scans.
         # Braking uses a larger alpha so the car still slows down quickly.
@@ -279,6 +273,36 @@ class GapFollow(Node):
         # Restart smoothing from rest, so the car eases off after a stop
         self.prev_speed = 0.0
         self.publisher_.publish(stop_msg)
+
+    def path_speed(self, clean_ranges, angles, steering_angle):
+        """
+        Speed allowed by the clear distance along the steering direction.
+
+        The clear distance is the closest valid reading within +/- SPEED_WINDOW
+        of the steering direction, mapped to a speed through SPEED_DISTANCES
+        and SPEED_LIMITS.
+
+        Args:
+            clean_ranges: Preprocessed ranges (m), before any masking, where 0
+                means an invalid reading.
+            angles: Direction of each beam (rad, positive = left).
+            steering_angle: Steering direction (rad), without trim.
+
+        Returns:
+            target_speed: Speed (m/s) for that clear distance.
+        """
+        path_distance = self.clear_distance(clean_ranges, angles, steering_angle)
+        return float(np.interp(path_distance, SPEED_DISTANCES, SPEED_LIMITS))
+
+    def clear_distance(self, clean_ranges, angles, direction):
+        """
+        Closest valid reading within +/- SPEED_WINDOW of a direction (m), or 0
+        if there is none.
+        """
+        window = np.abs(angles - direction) <= SPEED_WINDOW
+        window_ranges = clean_ranges[window]
+        window_ranges = window_ranges[window_ranges > 0]  # 0 = invalid reading
+        return float(np.min(window_ranges)) if window_ranges.size else 0.0
 
     def preprocess_scan(self, range_data):
         """
@@ -433,27 +457,7 @@ class GapFollow(Node):
         """
         ranges = range_data
 
-        # True where the scan reading is usable/free space
-        valid = ranges > 0.0
-
-        # Add False at both ends so gaps at the beginning or end
-        # of the array are also detected correctly
-        padded = np.concatenate(([False], valid, [False]))
-
-        # Find where the boolean value changes.
-        # astype(int) turns True/False into 1/0, and np.diff computes each value
-        # minus the one before it: +1 = blocked -> open (a gap starts here),
-        # -1 = open -> blocked (a gap ended just before here), 0 = no change.
-        # Thanks to the padding, changes[i] lines up with beam i.
-        changes = np.diff(padded.astype(int))
-
-        # False -> True means a gap starts
-        gap_starts = np.where(changes == 1)[0]
-
-        # True -> False means a gap ends
-        # Subtract 1 because this index is the first blocked beam after the gap,
-        # so the gap's last valid beam is one before it
-        gap_ends = np.where(changes == -1)[0] - 1
+        gap_starts, gap_ends = self.find_gaps(ranges)
 
         # No valid gaps found
         if len(gap_starts) == 0:
@@ -480,6 +484,43 @@ class GapFollow(Node):
         max_gap_end = gap_ends[best_gap]
 
         return max_gap_start, max_gap_end
+
+    def find_gaps(self, range_data):
+        """
+        Find every run of consecutive non-zero beams.
+
+        Args:
+            range_data: Range values (m), where 0 means blocked.
+
+        Returns:
+            gap_starts: Index of the first beam of each gap.
+            gap_ends: Index of the last beam of each gap (inclusive).
+        """
+        ranges = range_data
+
+        # True where the scan reading is usable/free space
+        valid = ranges > 0.0
+
+        # Add False at both ends so gaps at the beginning or end
+        # of the array are also detected correctly
+        padded = np.concatenate(([False], valid, [False]))
+
+        # Find where the boolean value changes.
+        # astype(int) turns True/False into 1/0, and np.diff computes each value
+        # minus the one before it: +1 = blocked -> open (a gap starts here),
+        # -1 = open -> blocked (a gap ended just before here), 0 = no change.
+        # Thanks to the padding, changes[i] lines up with beam i.
+        changes = np.diff(padded.astype(int))
+
+        # False -> True means a gap starts
+        gap_starts = np.where(changes == 1)[0]
+
+        # True -> False means a gap ends
+        # Subtract 1 because this index is the first blocked beam after the gap,
+        # so the gap's last valid beam is one before it
+        gap_ends = np.where(changes == -1)[0] - 1
+
+        return gap_starts, gap_ends
 
     def apply_safety_bubble(self, range_data, closest_index, closest_distance):
         """

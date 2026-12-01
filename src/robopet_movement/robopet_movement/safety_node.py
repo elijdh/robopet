@@ -20,6 +20,10 @@ from std_msgs.msg import String
 TTC_THRESHOLD = 0.7         # s, brake when TTC drops below this
 TTC_RELEASE_THRESHOLD = 1.0  # s, TTC needed (along with CLEAR_DISTANCE) to release
 CLEAR_DISTANCE = 0.5         # m, free space needed ahead to release the brake
+# s, the brake stays on at least this long after it last triggered. Once the car
+# stops, TTC is infinite at once, so without this the brake would release
+# immediately and the car could lurch forward and brake again (a jolt).
+BRAKE_HOLD_TIME = 0.5
 CONE_ANGLE_DEG = 37.5          # only beams within +/- this many degrees of forward
 
 # Half the car's width plus a little extra (m). Only obstacles inside this
@@ -63,11 +67,13 @@ class SensorState:
         path_distance: Closest obstacle straight ahead in the car's strip (m).
         last_scan_time: Node clock time of the last scan, or None if none yet.
         stale: True when no scan has arrived within STALE_TIMEOUT.
+        brake_time: time.monotonic() when the brake last triggered.
     """
 
     def __init__(self, name):
         self.name = name
         self.braking = False
+        self.brake_time = 0.0
         self.path_distance = np.inf
         self.last_scan_time = None
         self.stale = True  # stale until the first scan arrives
@@ -235,7 +241,8 @@ class SafetyNode(Node):
         """Update one sensor's braking flag from its latest scan.
 
         Engages when TTC drops below TTC_THRESHOLD. Releases once TTC is above
-        TTC_RELEASE_THRESHOLD and the car's strip is clear for CLEAR_DISTANCE.
+        TTC_RELEASE_THRESHOLD, the car's strip is clear for CLEAR_DISTANCE, and
+        BRAKE_HOLD_TIME has passed since the brake last triggered.
 
         Args:
             msg (sensor_msgs.msg.LaserScan): The incoming scan.
@@ -255,8 +262,10 @@ class SafetyNode(Node):
                     f"{sensor.name} braking: TTC {min_ttc:.2f}s, obstacle "
                     f"{worst_range:.2f}m at {worst_angle:.0f} deg")
             sensor.braking = True
+            sensor.brake_time = time.monotonic()
         elif (sensor.braking and min_ttc > TTC_RELEASE_THRESHOLD
-                and sensor.path_distance > CLEAR_DISTANCE):
+                and sensor.path_distance > CLEAR_DISTANCE
+                and time.monotonic() - sensor.brake_time >= BRAKE_HOLD_TIME):
             sensor.braking = False
             # self.get_logger().info(
             #     f"{sensor.name} clear, nothing in the car's path within {CLEAR_DISTANCE}m")

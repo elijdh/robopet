@@ -39,7 +39,7 @@ def start(context):
 def generate_launch_description():
     # face_dir: folder holding models/; empty = the models installed with robopet_perception
     defaults = dict(face_dir='', owner_name='elijah,jerry',
-                    camera='false', camera_profile='1280x720x15', depth_profile='640x480x15',
+                    camera='false', camera_profile='640x480x15', depth_profile='640x480x15',
                     show_window='false')
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()]
                              + [OpaqueFunction(function=start)])

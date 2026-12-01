@@ -22,6 +22,6 @@ def start(context):
 
 def generate_launch_description():
     defaults = dict(drive_topic='/drive', scan_topic='/scan', odom_topic='/odom',
-                    wiggle_steer_deg='15.0', steering_trim_deg='0.0')
+                    wiggle_steer_deg='15.0', steering_trim_deg='7.0')
     return LaunchDescription([DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()]
                              + [OpaqueFunction(function=start)])

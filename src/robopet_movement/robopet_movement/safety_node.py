@@ -24,7 +24,7 @@ CLEAR_DISTANCE = 0.5         # m, free space needed ahead to release the brake
 # stops, TTC is infinite at once, so without this the brake would release
 # immediately and the car could lurch forward and brake again (a jolt).
 BRAKE_HOLD_TIME = 0.5
-CONE_ANGLE_DEG = 37.5          # only beams within +/- this many degrees of forward
+CONE_ANGLE_DEG = 45          # only beams within +/- this many degrees of forward
 
 # Half the car's width plus a little extra (m). Only obstacles inside this
 # strip in front of the car keep the brake on, not ones off to the side.

@@ -56,7 +56,9 @@ HEALTH_CHECK_PERIOD = 0.05   # s, how often we check (also re-sends the stop whi
 SEARCH_SPEED = 0.5
 
 # Which source each FSM state obeys. States not listed obey the FSM itself.
-SOURCE_FOR_STATE = {'FOLLOW': 'pursuit', 'SEARCH': 'gap'}
+# FOLLOW's source comes from the follow_source parameter: 'gap' (gap follow's
+# follow mode, default) or 'pursuit' (pure pursuit).
+SOURCE_FOR_STATE = {'SEARCH': 'gap'}
 
 class SensorState:
     """What the node tracks for one sensor (LiDAR or camera).
@@ -93,7 +95,9 @@ class SafetyNode(Node):
         # trim means the car is really driving straight. 0 = no change.
         self.declare_parameter('steering_trim_deg', 0.0)
         self.steering_trim = np.deg2rad(float(self.get_parameter('steering_trim_deg').value))
-        self.out_speed = 0.0         # Last speed actually sent to the car
+        self.declare_parameter('follow_source', 'gap')
+        self.source_for_state = dict(SOURCE_FOR_STATE, FOLLOW=self.get_parameter('follow_source').value)
+        self.out_speed = 0.0        # Last speed actually sent to the car
         self.last_request_time = None  # Time of last forwarded drive request
         self.fsm_state = 'STOP'      # Latest state from the FSM; decides which source is obeyed
 
@@ -333,18 +337,18 @@ class SafetyNode(Node):
         if msg.data != self.fsm_state:
             self.last_active_request = None
             self.push_brake_request()
-            #self.get_logger().info(f"FSM state {msg.data}: obeying {SOURCE_FOR_STATE.get(msg.data, 'fsm')}")
+            #self.get_logger().info(f"FSM state {msg.data}: obeying {self.source_for_state.get(msg.data, 'fsm')}")
         self.fsm_state = msg.data
 
     def active_source(self):
         """Which source may drive in the current FSM state."""
-        return SOURCE_FOR_STATE.get(self.fsm_state, 'fsm')
+        return self.source_for_state.get(self.fsm_state, 'fsm')
 
     def drive_request_callback(self, msg, source):
         """Forward a drive request to the car if it comes from the active source.
 
-        Requests from the inactive sources are dropped. Gap follow's speed is
-        capped at SEARCH_SPEED. Braking blocks forward commands, but stop and
+        Requests from the inactive sources are dropped. Speed is capped at
+        SEARCH_SPEED in SEARCH. Braking blocks forward commands, but stop and
         reverse still pass. Otherwise the speed increase is limited to MAX_ACCEL.
 
         Args:
@@ -355,7 +359,7 @@ class SafetyNode(Node):
             return
 
         self.last_active_request = time.monotonic()
-        if source == 'gap':
+        if self.fsm_state == 'SEARCH':
             msg.drive.speed = min(msg.drive.speed, SEARCH_SPEED)
 
         # Record the steering first, even if blocked below: it's the direction

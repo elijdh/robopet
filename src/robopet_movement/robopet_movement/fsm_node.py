@@ -8,17 +8,19 @@ Instead of gating the other nodes, it publishes its state, and safety_node
 uses that state to decide whose drive requests to obey:
 
     STOP, WIGGLE, HOLD: this node (/fsm_drive)
-    FOLLOW:       pure pursuit (/pursuit_drive)
+    FOLLOW:       gap follow in follow mode (/drive_request), or pure
+                  pursuit (/pursuit_drive) if safety_node's follow_source
+                  is 'pursuit'
     SEARCH:       gap follow (/drive_request)
 
-While following, this node forwards the owner's bearing and range to pure
-pursuit. Drive commands from this node go to /fsm_drive, not /drive, so that
+While following, this node forwards the owner's bearing and range on
+follow_target_topic. Drive commands from this node go to /fsm_drive, not /drive, so that
 safety_node can check them before they reach the car.
 
 States:
     STOP: hold still. Start-up state, and also where the car goes after a
         wiggle, a search timeout, or a switch_owner gesture.
-    FOLLOW: pure pursuit drives toward the owner. This node publishes no
+    FOLLOW: gap follow drives toward the owner. This node publishes no
         drive commands, only the owner's position.
     SEARCH: the owner was lost. Gap follow drives (safety_node caps its speed)
         until the owner is seen again. This node publishes no drive commands.
@@ -48,7 +50,7 @@ Topics:
 Parameters (defaults are the values used on the car; override for tuning):
     gesture_topic: gesture commands: "stop", "wiggle", "come" or "switch_owner"
     owner_topic: owner bearing and range from the tracker
-    follow_target_topic: owner info forwarded to pure pursuit while following
+    follow_target_topic: owner info forwarded to the follower while following
     state_topic: name of the current state, read by safety_node
     owner_timeout: seconds without owner info before the owner counts as lost
     search_timeout: seconds of searching before giving up and stopping, 0 or
@@ -173,7 +175,7 @@ class BehaviourFSM(Node):
         # Publisher used to send steering and speed commands (STOP and WIGGLE).
         self.publisher_ = self.create_publisher(AckermannDriveStamped, drive_topic, 10)
 
-        # Publishers used to tell pure pursuit who to follow, and to tell
+        # Publishers used to tell the follower who to follow, and to tell
         # safety_node which source to obey.
         self.target_publisher_ = self.create_publisher(Float32MultiArray, follow_target_topic, 10)
         self.state_publisher_ = self.create_publisher(String, state_topic, 10)
@@ -347,8 +349,8 @@ class BehaviourFSM(Node):
         STOP: publish a stop so nothing stale keeps the car moving.
         FOLLOW: if the owner is lost go to HOLD (someone within person_range)
             or SEARCH (nobody that close), otherwise forward the
-            owner info to pure pursuit. No drive command is published here;
-            safety_node obeys pure pursuit in this state.
+            owner info to the follower. No drive command is published here;
+            safety_node obeys the follower in this state.
         SEARCH: if the owner is back go to FOLLOW, if someone comes within
             person_range go to HOLD, if the search has gone on too long go to STOP. No drive command is published here;
             safety_node obeys gap follow in this state.

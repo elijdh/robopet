@@ -55,7 +55,7 @@ class OwnerNode(Node):
     def __init__(self) -> None:
         super().__init__('owner_node')
 
-        self.declare_parameter('owner_name', 'elijah,jerry')
+        self.declare_parameter('owner_name', 'elijah,jerry,nole')
         self.declare_parameter('recent_window', 1.0)
         self.declare_parameter('min_point_side', 0.5)
         self.owner_names = [n.strip() for n in

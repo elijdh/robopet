@@ -1,7 +1,6 @@
 # name and student number: Elijah Chang 71382071
 
-# Fused LiDAR + camera AEB. Same TTC check as milestone3's safety_node, run on both /scan and
-# /camera_scan. The car brakes if EITHER sensor says brake. A sensor that stops
+# Fused LiDAR + camera AEB. TTC check run on both /scan and /camera_scan. The car brakes if EITHER sensor says brake. A sensor that stops
 # publishing is ignored; if both stop, the car brakes.
 
 import rclpy
@@ -16,7 +15,7 @@ from nav_msgs.msg import Odometry
 from ackermann_msgs.msg import AckermannDriveStamped
 from std_msgs.msg import String
 
-# Automatic Emergency Braking params (same as safety_node)
+# Automatic Emergency Braking params
 TTC_THRESHOLD = 0.7         # s, brake when TTC drops below this
 TTC_RELEASE_THRESHOLD = 1.0  # s, TTC needed (along with CLEAR_DISTANCE) to release
 CLEAR_DISTANCE = 0.5         # m, free space needed ahead to release the brake
@@ -40,20 +39,20 @@ WHEELBASE = 0.33             # m, front to rear axle (measure the car)
 LIDAR_TO_REAR_AXLE = 0.27    # m, LiDAR is this far ahead of the rear axle (measure the car)
 # Fraction of the commanded steering trusted for the prediction (0..1).
 # Below 1 because the servo lags and the tyres slip, so the real path is wider
-# (closer to straight) than the command suggests. 0 = old straight-only check.
+# (closer to straight) than the command suggests. 0 = straight-only check.
 STEER_TRUST = 0.8
 
 # Max rate forwarded speed may increase (m/s per s), so the car eases off
-# after a brake instead of lunging straight to full speed (from milestone2)
-MAX_ACCEL = 2.0
+# after a brake instead of lunging straight to full speed
+MAX_ACCEL = 1.5
 
 # Sensor health
 STALE_TIMEOUT = 0.25         # s, no scan for this long -> sensor treated as dead
+REQUEST_TIMEOUT = 0.5        # s, no drive request or FSM state for this long -> brake
 HEALTH_CHECK_PERIOD = 0.05   # s, how often we check (also re-sends the stop while braking)
 
-# Speed cap while the car is searching with gap follow (m/s). Gap follow's own
-# speeds go up to 2.3 m/s, too fast for looking around for the owner.
-SEARCH_SPEED = 0.5
+# Speed cap while the car is searching with gap follow (m/s).
+SEARCH_SPEED = 0.7
 
 # Which source each FSM state obeys. States not listed obey the FSM itself.
 # FOLLOW's source comes from the follow_source parameter: 'gap' (gap follow's
@@ -82,6 +81,15 @@ class SensorState:
 
 
 class SafetyNode(Node):
+    """Forward drive requests from the source the FSM state allows, braking on low TTC.
+
+    Attributes:
+        velocity: Forward speed from odometry (m/s).
+        steer, steer_cmd: Last requested steering, without and with trim (rad).
+        out_speed: Last speed actually sent to the car (m/s).
+        fsm_state: Latest FSM state; decides which source is obeyed.
+        lidar, camera: SensorState for each sensor.
+    """
     def __init__(self):
         super().__init__('safety_node')
         self.last_active_request = None
@@ -150,7 +158,7 @@ class SafetyNode(Node):
         self.health_timer = self.create_timer(HEALTH_CHECK_PERIOD, self.health_check)
 
     def check_scan(self, msg):
-        """Run the TTC check on one scan (same maths as safety_node).
+        """Run the TTC check on one scan.
 
         For each beam in a forward cone (+/- CONE_ANGLE_DEG), the range rate is
         estimated from the car's forward velocity and TTC = r / max(-r_dot, 0).
@@ -256,7 +264,6 @@ class SafetyNode(Node):
         sensor.last_scan_time = self.get_clock().now()
         if sensor.stale:
             sensor.stale = False
-            #self.get_logger().info(f"{sensor.name} scans arriving")
 
         min_ttc, worst_range, worst_angle, sensor.path_distance = self.check_scan(msg)
 
@@ -271,8 +278,6 @@ class SafetyNode(Node):
                 and sensor.path_distance > CLEAR_DISTANCE
                 and time.monotonic() - sensor.brake_time >= BRAKE_HOLD_TIME):
             sensor.braking = False
-            # self.get_logger().info(
-            #     f"{sensor.name} clear, nothing in the car's path within {CLEAR_DISTANCE}m")
 
         if self.should_brake():
             self.push_brake_request()
@@ -288,8 +293,6 @@ class SafetyNode(Node):
                 sensor.stale = True
                 # Drop its old decision so a dead sensor can't hold the brake on forever
                 sensor.braking = False
-                #self.get_logger().warn(
-                #    f"{sensor.name} stale (no scan for {age:.2f}s), ignoring it")
 
         if self.should_brake():
             self.push_brake_request()
@@ -298,12 +301,12 @@ class SafetyNode(Node):
         """Decide whether the car must stop right now.
 
         Returns:
-            bool: True if the race is finished, both sensors are stale, or any
-                live sensor wants the brake on.
+            bool: True if the active source or the FSM has gone quiet, both
+                sensors are stale, or any live sensor wants the brake on.
         """
         now = time.monotonic()
-        if (self.last_active_request is None or now - self.last_active_request > 0.5
-                or self.last_fsm_state is None or now - self.last_fsm_state > 0.5):
+        if (self.last_active_request is None or now - self.last_active_request > REQUEST_TIMEOUT
+                or self.last_fsm_state is None or now - self.last_fsm_state > REQUEST_TIMEOUT):
             return True
         if self.lidar.stale and self.camera.stale:
             return True  # blind: stopping is the only safe option
@@ -313,9 +316,9 @@ class SafetyNode(Node):
     def brake_reason(self):
         """Why should_brake() is True, for the log."""
         now = time.monotonic()
-        if self.last_active_request is None or now - self.last_active_request > 0.5:
+        if self.last_active_request is None or now - self.last_active_request > REQUEST_TIMEOUT:
             return 'no recent request from the active source'
-        if self.last_fsm_state is None or now - self.last_fsm_state > 0.5:
+        if self.last_fsm_state is None or now - self.last_fsm_state > REQUEST_TIMEOUT:
             return 'no recent /fsm_state'
         if self.lidar.stale and self.camera.stale:
             return 'no /scan or /camera_scan (blind)'
@@ -328,7 +331,7 @@ class SafetyNode(Node):
         Args:
             odom (nav_msgs.msg.Odometry): Only twist.twist.linear.x is used.
         """
-        # Forward speed in m/s; positive = moving forward (sign matches safety_node)
+        # Forward speed in m/s; positive = moving forward
         self.velocity = -odom.twist.twist.linear.x
 
     def fsm_state_callback(self, msg):
@@ -337,7 +340,6 @@ class SafetyNode(Node):
         if msg.data != self.fsm_state:
             self.last_active_request = None
             self.push_brake_request()
-            #self.get_logger().info(f"FSM state {msg.data}: obeying {self.source_for_state.get(msg.data, 'fsm')}")
         self.fsm_state = msg.data
 
     def active_source(self):
@@ -389,7 +391,6 @@ class SafetyNode(Node):
 
     def system_interrupt_handler(self):
         """Handle Ctrl-C / SIGINT cleanly: send one last stop before shutting down."""
-        #self.get_logger().info("Interrupt received, braking and shutting down...")
         self.push_brake_request()
 
     def push_brake_request(self):
@@ -398,9 +399,6 @@ class SafetyNode(Node):
         brake_message.drive.speed = 0.0
         brake_message.drive.steering_angle = float(self.steer_cmd)
         self.publisher_.publish(brake_message)
-        #self.get_logger().info(
-        #    f'DRIVE: STOP (safety hold) | state={self.fsm_state} lidar_stale={self.lidar.stale} camera_stale={self.camera.stale}',
-        #    throttle_duration_sec=2.0)
         # Next forward command ramps up from zero
         self.out_speed = 0.0
 

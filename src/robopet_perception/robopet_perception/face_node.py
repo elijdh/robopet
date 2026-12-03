@@ -2,12 +2,10 @@
 Face recognition node for RoboPet (F1Tenth).
 
 Finds faces in the RealSense colour image (YuNet), turns each one into a
-128-number embedding (SFace) and names it with an SVM trained on our
-recorded faces (data/embeddings.npz).
-
-The SVM is trained at startup from embeddings.npz instead of loading
-face_classifier.joblib, so it works even if the car's scikit-learn version
-differs from the laptop's.
+128-number embedding (SFace) and names it with our softmax classifier
+(models/face_classifier.npz, trained by tools/face_training/train_classifier.py).
+A face too far from that person's average embedding is called "unknown".
+Uses only numpy, so scikit-learn is not needed on the car.
 
 Topics:
     Subscribes: /camera/camera/color/image_raw (sensor_msgs/Image)
@@ -15,12 +13,12 @@ Topics:
                     "unknown", or "none" when no face is seen
                 /face/annotated (sensor_msgs/Image): colour image with boxes and names
                 /face/detections (std_msgs/String): JSON with the frame stamp and, per face,
-                    name, name_conf (SVM probability it is that person), face_conf
+                    name, name_conf (softmax probability of that person), face_conf
                     (YuNet score that it is a face) and box [x, y, w, h] in image pixels
 
 Parameters:
-    face_dir: folder holding models/ and data/embeddings.npz (default ~/robopet_face)
-    min_conf: below this SVM probability the face is called "unknown" (default 0.7)
+    face_dir: folder holding models/ (default: this package's installed share folder)
+    min_conf: below this cosine similarity the face is called "unknown" (default 0.4)
     every_n: process every Nth frame to save CPU (default 3)
 """
 
@@ -34,11 +32,11 @@ import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 import numpy as np
+from ament_index_python.packages import get_package_share_directory
 
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
 from cv_bridge import CvBridge
-from sklearn.svm import SVC
 
 # YuNet minimum face score (0-1)
 DETECT_SCORE = 0.9
@@ -54,15 +52,18 @@ class FaceNode(Node):
         bridge: CvBridge for Image -> numpy conversion.
         detector: YuNet face detector.
         recognizer: SFace model (face -> 128-number embedding).
-        clf: SVM that maps an embedding to a person's name.
+        W: Softmax weights, one row per person.
+        b: Softmax biases, one per person.
+        names: Person names, one per row of W.
+        centroids: Each person's average embedding, scaled to length 1.
         frame_count: Number of colour frames received.
         last_name: Last published name.
     """
     def __init__(self) -> None:
         super().__init__('face_node')
 
-        self.declare_parameter('face_dir', os.path.expanduser('~/robopet_face'))
-        self.declare_parameter('min_conf', 0.7)
+        self.declare_parameter('face_dir', get_package_share_directory('robopet_perception'))
+        self.declare_parameter('min_conf', 0.4)
         self.declare_parameter('every_n', 3)
         face_dir = self.get_parameter('face_dir').value
         self.min_conf = self.get_parameter('min_conf').value
@@ -74,16 +75,17 @@ class FaceNode(Node):
 
         # Input size is set per frame in image_callback, so (0, 0) here
         self.detector = cv2.FaceDetectorYN.create(
-            os.path.join(face_dir, 'models', 'face_detection_yunet_2023mar.onnx'),
+            os.path.join(face_dir, 'models', 'face_detection_yunet_2022mar.onnx'),
             '', (0, 0), DETECT_SCORE, DETECT_NMS)
         self.recognizer = cv2.FaceRecognizerSF.create(
             os.path.join(face_dir, 'models', 'face_recognition_sface_2021dec.onnx'), '')
 
-        # Train the classifier from the saved embeddings (same as train_classifier.py)
-        data = np.load(os.path.join(face_dir, 'data', 'embeddings.npz'))
-        feats = data['feats'] / np.linalg.norm(data['feats'], axis=1, keepdims=True)
-        self.clf = SVC(kernel='linear', probability=True)
-        self.clf.fit(feats, data['people'])
+        # Trained softmax weights and each person's average embedding
+        clf = np.load(os.path.join(face_dir, 'models', 'face_classifier.npz'))
+        self.W = clf['W']
+        self.b = clf['b']
+        self.names = clf['names'].tolist()
+        self.centroids = clf['centroids']
 
         # Publisher for the name of the most confident face
         self.name_publisher = self.create_publisher(
@@ -116,8 +118,7 @@ class FaceNode(Node):
         )
 
         self.get_logger().info(
-            f"Face Node started. People: {list(self.clf.classes_)}, "
-            f"{len(feats)} training faces.")
+            f"Face Node started. People: {self.names}")
 
     def image_callback(self, msg: Image) -> None:
         """
@@ -200,16 +201,22 @@ class FaceNode(Node):
             face: One YuNet row (box, 5 landmarks, score).
 
         Returns:
-            (name, confidence); name is "unknown" when confidence < min_conf.
+            (name, softmax probability); name is "unknown" when the cosine
+            similarity to that person's average embedding is below min_conf.
         """
         # Same steps as training: align, embed, scale to length 1
         aligned = self.recognizer.alignCrop(frame, face)
         feat = self.recognizer.feature(aligned).flatten()
         feat = feat / np.linalg.norm(feat)
 
-        probs = self.clf.predict_proba([feat])[0]
+        z = self.W @ feat + self.b
+        probs = np.exp(z - z.max())
+        probs /= probs.sum()
         best = int(probs.argmax())
-        name = self.clf.classes_[best] if probs[best] >= self.min_conf else 'unknown'
+
+        # Softmax always picks someone, so reject faces far from that person
+        sim = float(self.centroids[best] @ feat)
+        name = self.names[best] if sim >= self.min_conf else 'unknown'
         return str(name), float(probs[best])
 
     def draw(self, frame: np.ndarray, face: np.ndarray, name: str, conf: float) -> None:
@@ -220,7 +227,7 @@ class FaceNode(Node):
             frame: Colour frame, drawn on in place.
             face: One YuNet row.
             name: Predicted name.
-            conf: SVM probability.
+            conf: Softmax probability of the predicted person.
         """
         x, y, bw, bh = face[0:4].astype(int)
         colour = (0, 0, 255) if name == 'unknown' else (0, 255, 0)

@@ -75,6 +75,26 @@ The scripts use this repo's `src/robopet_perception/models/` and `data/`. After 
 - `box`: `[x, y, w, h]`, top-left corner plus width and height, in pixels of
   `/camera/camera/color/image_raw`.
 
+### How `face_node` names a face
+
+Runs on every 3rd colour frame (`every_n`) to save CPU.
+
+```
+1. YuNet finds each face (score >= 0.9) and 5 landmarks (eyes, nose, mouth corners)
+2. SFace aligns the face and turns it into 128 numbers (an embedding), scaled to length 1
+3. Our softmax classifier: probs = softmax(W . embedding + b) -> best person + name_conf
+4. Stranger check: cosine similarity to that person's average embedding < min_conf (0.4) -> "unknown"
+```
+
+The softmax always picks one of the trained people, so step 4 is what lets a stranger be called `unknown`.
+
+### Face node functions
+
+| Function | Does |
+|---|---|
+| `image_callback` | Every 3rd frame: finds every face, names it, draws it and publishes `/face/name`, `/face/detections` and `/face/annotated` |
+| `classify` | Aligns one face, makes its embedding, runs the softmax and the `unknown` check; returns name + confidence |
+
 ## Body tracking (`body_node`)
 
 `body_node` finds every person with YOLOv8n, decides which one is the owner (using `face_node`'s names and `owner_node`'s choice of owner), and tells `fsm_node` where they are. When the owner's face isn't visible it follows them by clothes colour and a Kalman filter.
@@ -103,12 +123,8 @@ The scripts use this repo's `src/robopet_perception/models/` and `data/`. After 
 |---|---|---|
 | `PersonDetector.__call__` | camera frame | Runs YOLOv8n at 320x320 and returns `[x, y, w, h, score]` per person |
 | `PersonDetector.decode_raw` | raw 144 x 2100 model output | Turns it into boxes and person scores (the model's removed last layer, so it runs on OpenCV 4.5.4) |
-| `shirt_area` | body box | The torso rectangle: below the head, middle 60% wide, one box-width tall |
 | `torso_signature` | frame + body box | Clothes fingerprint: 16 hue x 8 saturation colour histogram of the torso, summing to 1 |
-| `sig_dist` | two fingerprints | Bhattacharyya distance: 0 = same colours, 1 = nothing alike |
 | `Kalman` | position measurements | Owner's position and velocity in the car frame (see below) |
-| `on_odom` / `ego_delta` | odometry | How far the car moved and turned since the last frame (`dx`, `dy`, `dyaw`) |
-| `centre_depth` | depth image + box | Median of a 5x5 depth patch at the box centre (0.3-6 m readings only), or None |
 | `measure` | body box + depth | Bearing, depth, position `[x forward, y left]` and its uncertainty `R` |
 | `look` | a body's fingerprint | Best clothes match against the owner's memory (`anchor_sig`, `run_sig`, gallery) |
 | `save_view` | owner's fingerprint | Adds it to the gallery (max 12) if it looks new (>= 0.15 different, >= 0.5 s apart) |
@@ -165,3 +181,190 @@ Not found: COASTING -> LOST after 0.7 s -> SEARCHING after 0.5 s
 | `gallery` | Up to 12 different views (front, side, back) | When a confirmed view is >= 0.15 different from all saved ones |
 
 A body passes the clothes check if it is close enough to any one of these.
+
+## Owner selection (`owner_node`)
+
+`owner_node` decides **who** the owner is; `body_node` then finds and follows that person.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/face/detections` | std_msgs/String (JSON) | in (from `face_node`) |
+| `/owner/switch_request` | std_msgs/String | in (from `fsm_node`) |
+| `/gesture/point` | std_msgs/String (JSON) | in (from `hand_sign_node`) |
+| `/owner/name` | std_msgs/String (latched) | out |
+
+- **First owner:** the first registered name (`owner_name`, default `elijah,jerry,nole`) that `face_node` names in 3 results in a row.
+- **Switching** (`point` hand sign -> `fsm_node` -> `/owner/switch_request`): candidates are the other known faces seen in the last second (`recent_window`).
+  - Pointing: the nearest candidate on the side (left/right in the image) the finger points to. The finger must point mostly sideways (`min_point_side`).
+  - No pointing direction: switches only if exactly one candidate is in view.
+- `/owner/name` is latched, so nodes that start later still get the current owner.
+
+| Function | Does |
+|---|---|
+| `faces_callback` | Remembers recently seen known faces and locks onto the first owner |
+| `switch_callback` | Picks the new owner on a switch request, or logs why it can't |
+| `pointed_at` | Nearest candidate on the side the finger points to |
+
+## Hand signs (`hand_sign_node`)
+
+`hand_sign_node` turns camera frames into one-off movement requests. Training scripts and results are in `hand-sign/`.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/camera/camera/color/image_raw` | sensor_msgs/Image | in |
+| `/owner/box` | std_msgs/String (JSON) | in (from `body_node`) |
+| `/hand_gesture` | std_msgs/String | out (to `fsm_node`) |
+| `/gesture/point` | std_msgs/String (JSON) | out (to `owner_node`) |
+| `/gesture/hand` | std_msgs/String (JSON) | out (to `body_node`'s overlay) |
+| `/gesture/status` | std_msgs/String (JSON) | out (debug) |
+
+| Sign | Request |
+|---|---|
+| `palm` | `stop` |
+| `point` | `switch_owner` |
+| `point_down` | `come` |
+| `thumb_side` | `wiggle` |
+
+```
+hand_sign_node -> pipeline.py: HandCrop (square over the owner's upper body from /owner/box, so far hands stay findable)
+                               hand_landmarks.py: MediaPipe -> 21 hand points -> 42 numbers (wrist at 0, size 1)
+                               classifier.py: small neural network (42 -> 128 -> 64 -> 5) -> sign + confidence
+                               CommandSmoother: confidence >= 0.8 for 5 frames in a row -> stable sign
+               -> command_gate.py: send each request once (resets after 1 s with no sign)
+```
+
+- If camera frames stop for 1 s, it sends one `stop`. It also sends `stop` on shutdown.
+- `classifier.py` runs the network with NumPy only, so scikit-learn isn't needed on the car.
+
+### Hand sign functions
+
+| File | Function / class | Does |
+|---|---|---|
+| `hand_sign_node.py` | `on_image` | Each frame: picks the crop, runs the pipeline, publishes `/gesture/hand` and `/gesture/point`, sends new requests |
+| | `watchdog` | Sends one `stop` if camera frames stop for 1 s |
+| `pipeline.py` | `GesturePipeline.process` | One frame: crop -> landmarks -> classifier -> smoother; returns landmarks, raw sign, confidence, stable sign |
+| | `HandCrop.update` | Square over the owner's upper body; only moves when they move noticeably |
+| | `CommandSmoother.update` | Returns the sign once it is seen confidently 5 frames in a row |
+| `hand_landmarks.py` | `HandTracker.landmarks` | MediaPipe: 21 hand points in pixels, or None |
+| | `normalize` | 21 points -> 42 numbers (wrist at 0, size 1) |
+| `classifier.py` | `GestureModel.predict` | Runs the small neural network; returns sign + confidence |
+| `command_gate.py` | `CommandGate.update` | Turns a held sign into its request, sent once |
+
+## Behaviour state machine (`fsm_node`)
+
+`fsm_node` decides what the car is doing. It only drives the car itself in STOP, WIGGLE and HOLD; in the other states it publishes its state and `safety_node` obeys the right follower.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/hand_gesture` | std_msgs/String | in |
+| `/owner_info` | std_msgs/Float32MultiArray | in (from `body_node`) |
+| `/people/nearest` | std_msgs/Float32 | in (from `body_node`) |
+| `/fsm_state` | std_msgs/String | out (every 0.05 s) |
+| `/fsm_drive` | ackermann_msgs/AckermannDriveStamped | out (to `safety_node`) |
+| `/follow_target` | std_msgs/Float32MultiArray | out (owner bearing + range, in FOLLOW) |
+| `/owner/switch_request` | std_msgs/String | out (to `owner_node`) |
+
+| State | Car does | Who drives |
+|---|---|---|
+| `STOP` | Stands still (start-up state) | `fsm_node` |
+| `FOLLOW` | Drives toward the owner | `gap_follow_node` (or `pure_pursuit` if `follow_source:=pursuit`) |
+| `SEARCH` | Wanders through open gaps looking for the owner | `gap_follow_node` |
+| `HOLD` | Owner lost but someone within 2 m: stands still | `fsm_node` |
+| `WIGGLE` | Swings the steering left and right 3 times, standing still | `fsm_node` |
+
+```
+Gestures:  stop -> STOP (always, even mid-wiggle)
+           come -> FOLLOW if the owner is visible, else STOP
+           wiggle -> WIGGLE (from STOP, FOLLOW or HOLD)
+           switch_owner -> STOP + /owner/switch_request
+Owner:     owner seen = /owner_info within the last 0.5 s (owner_timeout)
+           FOLLOW -> owner lost -> HOLD (person within 2 m) or SEARCH
+           SEARCH -> owner seen -> FOLLOW;  person within 2 m -> HOLD;  10 s -> STOP
+           HOLD   -> owner seen -> FOLLOW;  nobody within 2 m for 1 s -> SEARCH
+           WIGGLE -> done -> STOP
+```
+
+### FSM functions
+
+| Function | Does |
+|---|---|
+| `gesture_callback` | Applies the gesture rules above (stop, come, wiggle, switch_owner) |
+| `timer_callback` | Every 0.05 s: runs the current state (timeouts, HOLD/SEARCH checks, wiggle steering) and republishes the state |
+| `transition` | Switches state and restarts the state timer |
+
+## Gap follow (`gap_follow_node`)
+
+Drives with the LiDAR in two modes, chosen by `/fsm_state`. Commands go to `/drive_request` so `safety_node` checks them first.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/scan` | sensor_msgs/LaserScan | in |
+| `/follow_target` | std_msgs/Float32MultiArray | in (from `fsm_node`) |
+| `/fsm_state` | std_msgs/String | in |
+| `/drive_request` | ackermann_msgs/AckermannDriveStamped | out |
+
+- **SEARCH** (any state but FOLLOW): follow-the-gap. Only the front 180 degrees are used. Obstacle edges are widened by the car's half-width, a safety bubble is cleared around the closest point, and the car steers into the deepest open gap at 0.7 m/s.
+- **FOLLOW:** the LiDAR beams that hit the owner (from the camera's bearing and range) are marked as the goal, not an obstacle.
+  - It steers toward the free direction closest to the owner, using pure pursuit (`curvature = 2 sin(angle) / lookahead`).
+  - Speed is `0.8 x (range - 1.75 m)`, clipped to 0.5-0.7 m/s, and 0 once within 0.2 m of the target distance.
+  - It stops if the owner is behind the car, no direction is free, something is within 1.2 m ahead, or `/follow_target` is older than 0.5 s.
+- `steering_trim_deg` is added to every steering command, for a car whose wheels don't point straight at 0.
+
+### Gap follow functions
+
+| Function | Does |
+|---|---|
+| `scan_callback` | Each scan: SEARCH drives toward the deepest gap; FOLLOW calls `follow_step` |
+| `follow_step` | One FOLLOW command: marks the owner's beams, avoids obstacles, steers toward the owner, sets speed |
+| `find_owner_beams` | LiDAR beams that hit the owner (near their bearing and range) |
+| `choose_follow_angle` | The free direction closest to the owner |
+
+## Pure pursuit (`pure_pursuit`)
+
+Alternative follower (`follow_source:=pursuit` on `safety_node`). No obstacle avoidance of its own; `safety_node` brakes for it.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/follow_target` | std_msgs/Float32MultiArray | in (from `fsm_node`) |
+| `/pursuit_drive` | ackermann_msgs/AckermannDriveStamped | out (to `safety_node`) |
+
+```
+Steering: lookahead point = the owner, at most 1.0 m along the line to them
+          curvature = 2 sin(bearing) / lookahead,  steering = atan(wheelbase x curvature)   (max 15 deg)
+Speed:    PID on (range - 1.0 m), 0.5-1.4 m/s, 0 within 0.2 m of the target; max 0.9 m/s in sharp turns
+Stops:    owner behind the car, or /follow_target older than 0.5 s
+```
+
+### Pure pursuit functions
+
+| Function | Does |
+|---|---|
+| `control_step` | Timer, 30 Hz: stops if the owner is stale or behind, otherwise publishes steering + speed |
+| `compute_steering` | Pure pursuit steering angle toward the owner |
+| `compute_speed` | PID speed from the distance error |
+
+## Safety (`safety_node`)
+
+The only node that publishes to `/drive`. It picks whose drive requests to obey from the FSM state, and brakes on time-to-collision.
+
+| Topic | Type | Direction |
+|---|---|---|
+| `/fsm_state` | std_msgs/String | in |
+| `/fsm_drive`, `/drive_request`, `/pursuit_drive` | ackermann_msgs/AckermannDriveStamped | in |
+| `/scan`, `/camera_scan` | sensor_msgs/LaserScan | in |
+| `/odom` | nav_msgs/Odometry | in |
+| `/drive` | ackermann_msgs/AckermannDriveStamped | out (to the car) |
+
+- **Source:** SEARCH obeys gap follow; FOLLOW obeys gap follow or pure pursuit (`follow_source`); every other state obeys `fsm_node`. Requests from the other sources are dropped. A state change sends a stop first.
+- **Time-to-collision brake:** for beams in a +/-45 degree cone and inside the strip the car will drive through (following the current steering arc), `TTC = range / closing speed`. Below 0.7 s -> brake. It releases once TTC > 1.0 s and 0.5 m is clear ahead (held for at least 0.5 s). LiDAR and camera scans are checked separately; either can brake.
+- **Also brakes when:** no request from the active source or no `/fsm_state` for 0.5 s, or both scans have stopped (blind). A sensor quiet for 0.25 s is ignored.
+- **Limits:** speed capped at 0.7 m/s in SEARCH; speed-ups limited to 1.5 m/s^2. Stop and reverse commands always pass.
+
+### Safety functions
+
+| Function | Does |
+|---|---|
+| `drive_request_callback` | Forwards a request to `/drive` if it's from the active source, capping speed and blocking forward motion while braking |
+| `scan_callback` | Updates one sensor's brake flag (on below 0.7 s TTC, off once clear) |
+| `check_scan` | Time-to-collision for each beam in the car's path; returns the worst one |
+| `health_check` | Every 0.05 s: marks quiet sensors as stale and keeps braking if needed |

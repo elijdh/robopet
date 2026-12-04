@@ -42,11 +42,13 @@ The models in `src/robopet_perception/models/` are installed with the package an
 | `src/robopet_perception/models/face_classifier.npz` | Our trained classifier (weights, names, average embeddings) |
 | `src/robopet_perception/models/yolov8n.onnx` | Person detector for `body_node` (raw-head export for OpenCV 4.5.4) |
 | `data/embeddings.npz` | Face embeddings extracted from our training videos |
-| `tools/face_training/extract_embeddings.py` | Builds `embeddings.npz` from training videos in `data/videos/` |
+| `tools/face_training/extract_embeddings.py` | Builds `embeddings.npz` from the training videos (Google Drive, see below) |
 | `tools/face_training/extract_bag.py` | Adds faces from ROS 2 bags to `embeddings.npz` |
 | `tools/face_training/train_classifier.py` | Trains and evaluates the classifier, saves `face_classifier.npz` |
 | `tools/face_training/webcam_classify.py` | Tests the classifier on a laptop webcam |
 | `tools/face_training/webcam_detect.py` | Tests face detection and matching on a laptop webcam |
+
+The training videos are in a public [Google Drive folder](REMOVED), not the repo. To rebuild `embeddings.npz`, download them into `data/videos/`.
 
 The scripts use this repo's `src/robopet_perception/models/` and `data/`. After retraining, rebuild so the car uses the new classifier.
 

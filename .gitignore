@@ -8,7 +8,7 @@ __pycache__/
 *.pyc
 .venv/
 
-# Training videos (shared separately)
+# Training videos (on Google Drive, see README)
 *.mp4
 *.mov
 

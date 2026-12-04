@@ -236,6 +236,26 @@ hand_sign_node -> pipeline.py: HandCrop (square over the owner's upper body from
 - If camera frames stop for 1 s, it sends one `stop`. It also sends `stop` on shutdown.
 - `classifier.py` runs the network with NumPy only, so scikit-learn isn't needed on the car.
 
+### How a hand sign is recognized (the maths)
+
+```
+1. Landmarks:   MediaPipe gives 21 points (wrist + 4 per finger) as 0-1 fractions; x width, x height -> pixels
+2. Normalize:   p_i = p_i - p_wrist              (wrist at 0, so position in the image doesn't matter)
+                s   = max_i |p_i|;  p_i = p_i / s (furthest point at distance 1, so size doesn't matter)
+                flatten -> 42 numbers  (rotation is kept: pointing down vs sideways must stay different)
+3. Standardize: f_j = (f_j - mean_j) / spread_j  (same units as the training data)
+4. Network:     h1 = ReLU(W0 f  + b0)   42 -> 128     ReLU(a) = max(0, a)
+                h2 = ReLU(W1 h1 + b1)  128 -> 64
+                z  =      W2 h2 + b2    64 -> 5       one score per sign
+5. Softmax:     p_k = e^(z_k - max z) / sum_j e^(z_j - max z)  -> probabilities summing to 1
+                sign = the largest p_k, confidence = that p_k
+6. Smoother:    counts only if confidence >= 0.8 and sign != no_gesture; same sign 5 frames in a row -> stable
+7. Gate:        stable sign -> its request (palm -> stop, ...), sent once; resets after 1 s with no sign
+```
+
+- `W0..W2`, `b0..b2` and the means/spreads were learned by training on labelled webcam recordings and are stored in `gesture_model.npz`.
+- For `point`, the direction sent to `owner_node` is fingertip (point 8) minus index knuckle (point 5), in image pixels.
+
 ### Hand sign functions
 
 | File | Function / class | Does |

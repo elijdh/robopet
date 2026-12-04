@@ -270,6 +270,16 @@ hand_sign_node -> pipeline.py: HandCrop (square over the owner's upper body from
 - `W0..W2`, `b0..b2` and the means/spreads were learned by training on labelled webcam recordings and are stored in `gesture_model.npz`.
 - For `point`, the direction sent to `owner_node` is fingertip (point 8) minus index knuckle (point 5), in image pixels.
 
+### Model settings (`MLPClassifier` in `hand-sign/scripts/train.py`)
+
+| Setting | Value | Meaning |
+|---|---|---|
+| `hidden_layer_sizes` | `(128, 64)` | Two hidden layers of 128 and 64 neurons (42 -> 128 -> 64 -> 5, about 14,000 learned numbers) |
+| `max_iter` | `300` | At most 300 passes through the training data |
+| `random_state` | `0` | Same starting weights every time, so retraining gives the same model |
+| `activation` (default) | `relu` | Hidden neurons output `max(0, value)`; the output uses softmax |
+| `solver` (default) | `adam` | How the weights are adjusted after each batch of examples |
+
 ### Hand sign functions
 
 | File | Function / class | Does |

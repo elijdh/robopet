@@ -6,7 +6,7 @@ A pet-like F1Tenth car (ROS 2): it recognizes its owner, follows them, and respo
 
 | Package | Nodes | Purpose |
 |---|---|---|
-| `robopet_perception` | `face_node`, `body_node`, `owner_node` | Recognizes faces, tracks the owner's body, decides who the owner is |
+| `robopet_perception` | `face_node`, `body_node`, `owner_node` | Recognizes faces, tracks the body positions, decides who the owner is |
 | `robopet_gestures` | `hand_sign_node` | Recognizes hand signs (MediaPipe + our classifier) and sends drive requests |
 | `robopet_movement` | `fsm_node`, `pure_pursuit`, `gap_follow_node`, `safety_node`, `gesture_test_node` | Behaviour state machine, following, obstacle avoidance and safety |
 | `robopet_bringup` | (launch files only) | Starts everything, or parts of it |
@@ -111,7 +111,7 @@ The softmax always picks one of the trained people, so step 4 is what lets a str
 
 ## Body tracking (`body_node`)
 
-`body_node` finds every person with YOLOv8n, decides which one is the owner (using `face_node`'s names and `owner_node`'s choice of owner), and tells `fsm_node` where they are. When the owner's face isn't visible it follows them by clothes colour and a Kalman filter.
+`body_node` finds every person with YOLOv8n, decides which one is the owner (using `face_node`'s names and `owner_node`'s choice of owner), and tells `fsm_node` where they are. When the owner's face isn't visible it follows them by clothes colour and a Kalman filter. It also finds the closest distance to a body and tells 'fsm_node' what the distance is.
 
 ### Body topics
 
@@ -296,7 +296,7 @@ hand_sign_node -> pipeline.py: HandCrop (square over the owner's upper body from
 
 ## Behaviour state machine (`fsm_node`)
 
-`fsm_node` decides what the car is doing. It only drives the car itself in STOP, WIGGLE and HOLD; in the other states it publishes its state and `safety_node` obeys the right follower.
+`fsm_node` decides what the car is doing. It only sends a drive request itself in STOP, WIGGLE and HOLD; in the other states it publishes its state and `safety_node` obeys the right follower.
 
 | Topic | Type | Direction |
 |---|---|---|
@@ -308,7 +308,7 @@ hand_sign_node -> pipeline.py: HandCrop (square over the owner's upper body from
 | `/follow_target` | std_msgs/Float32MultiArray | out (owner bearing + range, in FOLLOW) |
 | `/owner/switch_request` | std_msgs/String | out (to `owner_node`) |
 
-| State | Car does | Who drives |
+| State | Car does | Who drives (sends request to safety) |
 |---|---|---|
 | `STOP` | Stands still (start-up state) | `fsm_node` |
 | `FOLLOW` | Drives toward the owner | `gap_follow_node` (or `pure_pursuit` if `follow_source:=pursuit`) |

@@ -88,6 +88,20 @@ Runs on every 3rd colour frame (`every_n`) to save CPU.
 
 The softmax always picks one of the trained people, so step 4 is what lets a stranger be called `unknown`.
 
+### How a face is recognized (the maths)
+
+```
+1. Detect:   YuNet gives each face's box, 5 landmarks and a score; keep score >= 0.9, drop boxes overlapping > 30%
+2. Align:    the 5 landmarks rotate and scale the face to a standard 112x112 crop
+3. Embed:    SFace turns the crop into f (128 numbers);  e = f / |f|   (length 1, so only the direction matters)
+4. Classify: z = W e + b                                    one score per trained person
+             p_k = e^(z_k - max z) / sum_j e^(z_j - max z)   -> best person k, name_conf = p_k
+5. Check:    sim = c_k . e                                   cosine similarity to person k's average embedding
+             sim < min_conf (0.4) -> "unknown"              (1 = same direction, 0 = unrelated)
+```
+
+- `W`, `b` (softmax / logistic regression) are trained by gradient descent on the embeddings from our training videos; `c_k` is the average of person k's training embeddings, scaled to length 1. Both are stored in `face_classifier.npz`.
+
 ### Face node functions
 
 | Function | Does |

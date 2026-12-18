@@ -8,7 +8,7 @@ __pycache__/
 *.pyc
 .venv/
 
-# Training videos (on Google Drive, see README)
+# Training videos
 *.mp4
 *.mov
 
@@ -20,3 +20,8 @@ robopet_thursday_plan.md
 TRAINING.md
 
 class/
+
+# Face data and downloaded models (see README)
+data/embeddings.npz
+src/robopet_perception/models/face_classifier.npz
+src/robopet_perception/models/yolov8n.onnx
